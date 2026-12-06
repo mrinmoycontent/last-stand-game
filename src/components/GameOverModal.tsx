@@ -2,7 +2,7 @@ import { Award, Home, RotateCcw } from 'lucide-react';
 import { motion } from 'motion/react';
 import { UPGRADE_BY_ID } from '../game/config/upgrades';
 import type { PersonalBest, RunSummary, UpgradeId } from '../game/types';
-import { calculateRunScore, formatDuration } from '../game/utils/format';
+import { formatDuration } from '../game/utils/format';
 import { UPGRADE_ACCENT_STYLES, UpgradeIcon } from './UpgradeIcon';
 
 interface GameOverModalProps {
@@ -16,8 +16,8 @@ export function GameOverModal({ summary, best, onRestart, onMainMenu }: GameOver
   const activeUpgrades = (Object.entries(summary.upgrades) as Array<[UpgradeId, number]>).filter(
     ([, rank]) => rank > 0,
   );
-  const hasNewRecord = summary.isNewBestTime || summary.isNewBestKills;
-  const finalScore = calculateRunScore(summary.elapsedSeconds, summary.kills, summary.level);
+  const hasNewRecord =
+    summary.isNewBestScore || summary.isNewBestTime || summary.isNewBestKills || summary.isNewBestWave;
 
   return (
     <div
@@ -30,14 +30,13 @@ export function GameOverModal({ summary, best, onRestart, onMainMenu }: GameOver
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="irn-plate relative w-full max-w-lg overflow-hidden rounded-lg border border-[#2B323F] p-6 sm:p-8"
+        className="irn-plate relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-lg border border-[#2B323F] p-6 sm:p-8"
       >
-        {/* Top crimson/amber breach trim */}
         <div className="absolute inset-x-0 top-0 h-1 bg-linear-to-r from-[#8C312D] via-[#C24B45] to-[#D98A2B]" />
 
         <div className="text-center">
           <div className="font-mono text-[10px] font-semibold tracking-[0.22em] text-[#C24B45] uppercase">
-            Perimeter Breached // Mission Debrief
+            Perimeter Breached // Operator {summary.callsign}
           </div>
           <h2
             id="gameover-title"
@@ -50,77 +49,98 @@ export function GameOverModal({ summary, best, onRestart, onMainMenu }: GameOver
             <div className="mt-3 inline-flex items-center gap-1.5 rounded border border-[#8B64C7]/55 bg-[#8B64C7]/18 px-3 py-1 font-mono text-[11px] font-semibold text-[#E9DDF8]">
               <Award className="h-3.5 w-3.5 text-[#AD8AE4]" />
               <span>
-                {summary.isNewBestTime && summary.isNewBestKills
-                  ? 'New Facility Record: Survival & Neutralizations'
+                {summary.isNewBestScore
+                  ? 'New Facility Best Score!'
                   : summary.isNewBestTime
-                    ? 'New Facility Record: Survival Duration'
-                    : 'New Facility Record: Units Neutralized'}
+                    ? 'New Longest Survival Record!'
+                    : summary.isNewBestKills
+                      ? 'New Units Neutralized Record!'
+                      : 'New Wave Milestone Record!'}
               </span>
             </div>
           )}
         </div>
 
-        {/* Final Tactical Score Banner */}
-        <div className="mt-5 flex items-center justify-between rounded border border-[#D98A2B]/35 bg-[#0D0F13]/95 px-4 py-3">
+        {/* Final Tactical Score & Best Score Comparison */}
+        <div className="mt-5 flex items-center justify-between rounded border border-[#D98A2B]/40 bg-[#0D0F13]/95 px-4 py-3">
           <div>
             <div className="font-mono text-[10px] tracking-[0.18em] text-[#A6A094] uppercase">
-              Final Combat Rating
+              Final Combat Score
             </div>
-            <div className="font-mono text-xs text-[#D98A2B]">
-              Wave {String(summary.wave).padStart(2, '0')} · Core Level {summary.level}
+            <div className="mt-0.5 font-mono text-[11px] text-[#D98A2B] tabular-nums">
+              Best Score: <strong className="text-[#EDE8DC]">{best.bestScore.toLocaleString()}</strong>
             </div>
           </div>
-          <div className="font-mono text-2xl font-bold text-[#EDE8DC] tabular-nums">
-            {finalScore.toLocaleString()}
+          <div className="font-mono text-3xl font-bold text-[#EDE8DC] tabular-nums">
+            {summary.score.toLocaleString()}
           </div>
         </div>
 
-        {/* Debrief Telemetry Grid */}
-        <div className="mt-3 grid grid-cols-3 gap-2.5 text-center">
-          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-3">
+        {/* Debrief Telemetry Grid (Time, Kills, Level, Wave) */}
+        <div className="mt-3 grid grid-cols-2 gap-2.5 text-center sm:grid-cols-4">
+          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-2.5">
             <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
               Survived
             </div>
-            <div className="mt-1 font-mono text-xl font-bold text-[#EDE8DC] tabular-nums">
+            <div className="mt-0.5 font-mono text-lg font-bold text-[#EDE8DC] tabular-nums">
               {formatDuration(summary.elapsedSeconds)}
             </div>
-            <div className="mt-1 font-mono text-[10px] text-[#A6A094] tabular-nums">
+            <div className="mt-0.5 font-mono text-[10px] text-[#A6A094] tabular-nums">
               Best <span className="text-[#EDE8DC]">{formatDuration(best.bestTimeSeconds)}</span>
             </div>
           </div>
 
-          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-3">
+          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-2.5">
             <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-              Neutralized
+              Defeated
             </div>
-            <div className="mt-1 font-mono text-xl font-bold text-[#EDE8DC] tabular-nums">
+            <div className="mt-0.5 font-mono text-lg font-bold text-[#EDE8DC] tabular-nums">
               {summary.kills}
             </div>
-            <div className="mt-1 font-mono text-[10px] text-[#A6A094] tabular-nums">
+            <div className="mt-0.5 font-mono text-[10px] text-[#A6A094] tabular-nums">
               Best <span className="text-[#EDE8DC]">{best.bestKills}</span>
             </div>
           </div>
 
-          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-3">
+          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-2.5">
             <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-              Core Level
+              Level
             </div>
-            <div className="mt-1 font-mono text-xl font-bold text-[#AD8AE4] tabular-nums">
+            <div className="mt-0.5 font-mono text-lg font-bold text-[#AD8AE4] tabular-nums">
               {summary.level}
             </div>
-            <div className="mt-1 font-mono text-[10px] text-[#A6A094] tabular-nums">
+            <div className="mt-0.5 font-mono text-[10px] text-[#A6A094] tabular-nums">
               Peak <span className="text-[#E9DDF8]">{best.bestLevel}</span>
+            </div>
+          </div>
+
+          <div className="rounded border border-[#2B323F] bg-[#0D0F13]/85 px-2.5 py-2.5">
+            <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
+              Wave
+            </div>
+            <div className="mt-0.5 font-mono text-lg font-bold text-[#D98A2B] tabular-nums">
+              {summary.wave}
+            </div>
+            <div className="mt-0.5 font-mono text-[10px] text-[#A6A094] tabular-nums">
+              Peak <span className="text-[#E5AA56]">{best.bestWave}</span>
             </div>
           </div>
         </div>
 
+        {summary.elitesDefeated > 0 && (
+          <div className="mt-2.5 rounded border border-[#8B64C7]/35 bg-[#15111D]/80 px-3 py-1.5 text-center font-mono text-[11px] text-[#E9DDF8]">
+            Elite Machines Neutralized:{' '}
+            <strong className="text-[#E5AA56]">{summary.elitesDefeated}</strong>
+          </div>
+        )}
+
         {/* Mounted Equipment Loadout */}
         {activeUpgrades.length > 0 && (
-          <div className="mt-5">
+          <div className="mt-4">
             <div className="mb-2 font-mono text-[10px] font-semibold tracking-[0.18em] text-[#A6A094] uppercase">
               Final Equipment Loadout
             </div>
-            <div className="grid max-h-36 grid-cols-2 gap-2 overflow-y-auto pr-1 text-xs">
+            <div className="grid max-h-32 grid-cols-2 gap-2 overflow-y-auto pr-1 text-xs">
               {activeUpgrades.map(([id, rank]) => {
                 const def = UPGRADE_BY_ID[id];
                 if (!def) return null;
@@ -166,7 +186,7 @@ export function GameOverModal({ summary, best, onRestart, onMainMenu }: GameOver
             className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#0D0F13] px-5 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#EDE8DC]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
           >
             <Home className="h-4 w-4" />
-            <span>Main Terminal</span>
+            <span>Main Menu</span>
           </button>
         </div>
       </motion.div>

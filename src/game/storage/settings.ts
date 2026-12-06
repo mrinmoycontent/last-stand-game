@@ -1,27 +1,45 @@
-import type { ScreenShakeMode, VisualSettings } from '../types';
+import type { CombatMode, ScreenShakeMode, TouchControlsMode, VisualSettings } from '../types';
 
 const VISUAL_SETTINGS_STORAGE_KEY = 'last_stand_visual_settings_v1';
 
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
+  combatMode: 'manual',
+  musicEnabled: true,
   screenShake: 'standard',
   showDamageNumbers: true,
   showTargetReticle: true,
   showEnemyHealthBars: true,
   highContrastUnits: false,
   reducedMotion: false,
+  touchControls: 'auto',
 };
 
 function isValidShakeMode(value: unknown): value is ScreenShakeMode {
   return value === 'off' || value === 'subtle' || value === 'standard';
 }
 
-/** Loads persisted visual and accessibility preferences with safe defaults. */
+function isValidCombatMode(value: unknown): value is CombatMode {
+  return value === 'manual' || value === 'auto';
+}
+
+function isValidTouchMode(value: unknown): value is TouchControlsMode {
+  return value === 'auto' || value === 'always' || value === 'off';
+}
+
+/** Loads persisted combat, audio, visual, and accessibility preferences with safe defaults. */
 export function loadVisualSettings(): VisualSettings {
   try {
     const raw = localStorage.getItem(VISUAL_SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_VISUAL_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<VisualSettings>;
     return {
+      combatMode: isValidCombatMode(parsed.combatMode)
+        ? parsed.combatMode
+        : DEFAULT_VISUAL_SETTINGS.combatMode,
+      musicEnabled:
+        typeof parsed.musicEnabled === 'boolean'
+          ? parsed.musicEnabled
+          : DEFAULT_VISUAL_SETTINGS.musicEnabled,
       screenShake: isValidShakeMode(parsed.screenShake)
         ? parsed.screenShake
         : DEFAULT_VISUAL_SETTINGS.screenShake,
@@ -45,13 +63,16 @@ export function loadVisualSettings(): VisualSettings {
         typeof parsed.reducedMotion === 'boolean'
           ? parsed.reducedMotion
           : DEFAULT_VISUAL_SETTINGS.reducedMotion,
+      touchControls: isValidTouchMode(parsed.touchControls)
+        ? parsed.touchControls
+        : DEFAULT_VISUAL_SETTINGS.touchControls,
     };
   } catch {
     return { ...DEFAULT_VISUAL_SETTINGS };
   }
 }
 
-/** Persists visual and accessibility preferences to localStorage. */
+/** Persists combat, audio, visual, and accessibility preferences to localStorage. */
 export function saveVisualSettings(settings: VisualSettings): void {
   try {
     localStorage.setItem(VISUAL_SETTINGS_STORAGE_KEY, JSON.stringify(settings));

@@ -845,4 +845,36 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     ctx.fillStyle = puff;
     ctx.fillRect(0, 0, w, h);
   });
+
+  // 17. Manual Aim Crosshair Reticle (56x56, warm ivory + desaturated teal)
+  createCanvasTexture(scene, 'manual-aim-reticle', 56, 56, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    ctx.strokeStyle = 'rgba(237, 232, 220, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 4 directional sight ticks
+    ctx.strokeStyle = '#72B9B8';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx, 5);
+    ctx.lineTo(cx, 12);
+    ctx.moveTo(cx, h - 12);
+    ctx.lineTo(cx, h - 5);
+    ctx.moveTo(5, cy);
+    ctx.lineTo(12, cy);
+    ctx.moveTo(w - 12, cy);
+    ctx.lineTo(w - 5, cy);
+    ctx.stroke();
+
+    // Crisp center pip
+    ctx.fillStyle = '#D98A2B';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
 }

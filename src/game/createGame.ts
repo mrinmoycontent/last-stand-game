@@ -22,7 +22,8 @@ export function createLastStandGame(parent: HTMLElement): Phaser.Game {
     },
     scale: {
       mode: Phaser.Scale.RESIZE,
-      autoCenter: Phaser.Scale.CENTER_BOTH,
+      autoCenter: Phaser.Scale.NO_CENTER,
+      expandParent: true,
     },
     physics: {
       default: 'arcade',

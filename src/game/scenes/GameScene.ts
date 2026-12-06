@@ -11,11 +11,14 @@ import {
 import { applyUpgradeToStats, rollUpgradeChoices } from '../config/upgrades';
 import { gameEvents } from '../events/gameEvents';
 import { updatePersonalBest } from '../storage/bestRecord';
+import { loadPlayerProfile } from '../storage/profile';
 import { loadVisualSettings } from '../storage/settings';
+import { calculateRunScore } from '../utils/format';
 import type {
   EnemyArchetypeConfig,
   EnemyKind,
   GameScreen,
+  HudAnnouncement,
   HudSnapshot,
   PlayerStats,
   UpgradeId,
@@ -24,6 +27,7 @@ import type {
 
 interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   enemyKind: EnemyKind;
+  isElite: boolean;
   hp: number;
   maxHp: number;
   moveSpeed: number;
@@ -80,6 +84,7 @@ export class GameScene extends Phaser.Scene {
   private playerTurret!: Phaser.GameObjects.Image;
   private playerPoolLight!: Phaser.GameObjects.Image;
   private targetReticle!: Phaser.GameObjects.Image;
+  private manualAimReticle!: Phaser.GameObjects.Image;
   private enemies!: Phaser.Physics.Arcade.Group;
   private projectiles!: Phaser.Physics.Arcade.Group;
   private xpOrbs!: Phaser.Physics.Arcade.Group;
@@ -99,6 +104,12 @@ export class GameScene extends Phaser.Scene {
     left: Phaser.Input.Keyboard.Key;
     right: Phaser.Input.Keyboard.Key;
   };
+  private spaceKey?: Phaser.Input.Keyboard.Key;
+  private manualAimAngle = 0;
+  private pointerAimActive = false;
+  private touchMoveVec = { x: 0, y: 0 };
+  private touchFireActive = false;
+  private touchAimAngle: number | undefined;
 
   // Gameplay state
   private stats: PlayerStats = { ...INITIAL_PLAYER_STATS };
@@ -107,15 +118,23 @@ export class GameScene extends Phaser.Scene {
   private xpToNext = getXpRequiredForLevel(1);
   private level = 1;
   private kills = 0;
+  private elitesDefeated = 0;
+  private lastAnnouncedWave = 1;
+  private announcementSeq = 0;
   private elapsedMs = 0;
   private simTimeMs = 0;
   private spawnTimerMs = 0;
+  private eliteSpawnTimerMs = 36000;
   private fireCooldownMs = 0;
   private invulnerableUntilMs = 0;
   private hudEmitAccumulatorMs = 0;
   private menuCameraAngle = 0;
   private thrusterTrailTimerMs = 0;
   private turretRecoilOffset = 0;
+  private hasMoved = false;
+  private hasFired = false;
+  private hasCollectedXp = false;
+  private callsign = loadPlayerProfile().callsign;
   private visualSettings: VisualSettings = loadVisualSettings();
   private damageFlashOverlay!: Phaser.GameObjects.Rectangle;
 
@@ -333,6 +352,12 @@ export class GameScene extends Phaser.Scene {
       .setDepth(19)
       .setVisible(false)
       .setAlpha(0.88);
+
+    this.manualAimReticle = this.add
+      .image(cx, cy, 'manual-aim-reticle')
+      .setDepth(27)
+      .setVisible(false)
+      .setAlpha(0.92);
   }
 
   private createDamageOverlay(): void {
@@ -386,6 +411,18 @@ export class GameScene extends Phaser.Scene {
       left: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A, false),
       right: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D, false),
     };
+    this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE, false);
+
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (!pointer.wasTouch) {
+        this.pointerAimActive = true;
+      }
+    });
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (!pointer.wasTouch) {
+        this.pointerAimActive = true;
+      }
+    });
   }
 
   private resetKeyStates(): void {
@@ -451,6 +488,20 @@ export class GameScene extends Phaser.Scene {
       }),
       gameEvents.on('cmd:settings', (nextSettings) => {
         this.visualSettings = { ...nextSettings };
+        soundEngine.setMusicEnabled(nextSettings.musicEnabled);
+        this.emitHudSnapshot(true);
+      }),
+      gameEvents.on('cmd:callsign', (nextCallsign) => {
+        this.callsign = nextCallsign;
+      }),
+      gameEvents.on('cmd:touch-move', (vec) => {
+        this.touchMoveVec = vec;
+      }),
+      gameEvents.on('cmd:touch-fire', (payload) => {
+        this.touchFireActive = payload.active;
+        if (typeof payload.angle === 'number') {
+          this.touchAimAngle = payload.angle;
+        }
       }),
     );
   }
@@ -481,7 +532,11 @@ export class GameScene extends Phaser.Scene {
     this.worldHudGraphics.clear();
     this.lockedTarget = null;
     this.targetReticle.setVisible(false);
+    this.manualAimReticle.setVisible(false);
     this.damageFlashOverlay.setAlpha(0);
+    this.touchMoveVec = { x: 0, y: 0 };
+    this.touchFireActive = false;
+    this.touchAimAngle = undefined;
   }
 
   private enterMenuMode(): void {
@@ -489,6 +544,7 @@ export class GameScene extends Phaser.Scene {
     this.tweens.resumeAll();
     this.clearActiveEntities();
     this.resetKeyStates();
+    soundEngine.setAmbientActive(false);
 
     this.runState = 'MENU';
     this.player.setVisible(false);
@@ -517,13 +573,24 @@ export class GameScene extends Phaser.Scene {
     this.level = 1;
     this.xpToNext = getXpRequiredForLevel(1);
     this.kills = 0;
+    this.elitesDefeated = 0;
+    this.lastAnnouncedWave = 1;
     this.elapsedMs = 0;
     this.simTimeMs = 0;
-    this.spawnTimerMs = 450; // Quick initial engagement
+    this.spawnTimerMs = 550; // Quick, approachable initial engagement
+    this.eliteSpawnTimerMs = 42000;
     this.fireCooldownMs = 0;
     this.invulnerableUntilMs = 0;
     this.hudEmitAccumulatorMs = 0;
     this.turretRecoilOffset = 0;
+    this.manualAimAngle = 0;
+    this.hasMoved = false;
+    this.hasFired = false;
+    this.hasCollectedXp = false;
+    this.callsign = loadPlayerProfile().callsign;
+
+    soundEngine.setMusicEnabled(this.visualSettings.musicEnabled);
+    soundEngine.setAmbientActive(true);
 
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
@@ -553,10 +620,11 @@ export class GameScene extends Phaser.Scene {
 
     // Spawn a small welcoming vanguard outside camera edges so action begins promptly
     for (let i = 0; i < 3; i += 1) {
-      this.spawnEnemy('stalker');
+      this.spawnEnemy('stalker', false);
     }
 
     this.runState = 'PLAYING';
+    this.emitAnnouncement('WAVE 01 // SECTOR ACTIVE', 'Perimeter defence engaged', 'teal');
     this.emitHudSnapshot(true);
   }
 
@@ -565,6 +633,8 @@ export class GameScene extends Phaser.Scene {
     this.physics.world.pause();
     this.tweens.pauseAll();
     this.resetKeyStates();
+    this.manualAimReticle.setVisible(false);
+    soundEngine.setAmbientActive(false);
     gameEvents.emit('game:paused', this.buildHudSnapshot());
   }
 
@@ -573,6 +643,7 @@ export class GameScene extends Phaser.Scene {
     this.physics.world.resume();
     this.tweens.resumeAll();
     this.resetKeyStates();
+    soundEngine.setAmbientActive(true);
     gameEvents.emit('game:resumed');
     this.emitHudSnapshot(true);
   }
@@ -584,11 +655,14 @@ export class GameScene extends Phaser.Scene {
 
     soundEngine.playLevelUp();
     this.spawnRingPulse(this.player.x, this.player.y, PALETTE.violetMain, 22, 195, 420);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.ivoryCore, 14, 130, 340);
 
     this.runState = 'LEVEL_UP';
     this.physics.world.pause();
     this.tweens.pauseAll();
     this.resetKeyStates();
+    this.manualAimReticle.setVisible(false);
+    soundEngine.setAmbientActive(false);
 
     const choices = rollUpgradeChoices(this.acquiredUpgrades, 3);
     this.emitHudSnapshot(true);
@@ -608,7 +682,9 @@ export class GameScene extends Phaser.Scene {
     this.resetKeyStates();
 
     // Visual confirmation burst around player
-    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 18, 110, 280);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 18, 118, 290);
+    this.glowEmitter.setParticleTint(PALETTE.cyanMain);
+    this.glowEmitter.explode(8, this.player.x, this.player.y);
 
     // If excess XP triggers another level immediately, chain cleanly
     if (this.xp >= this.xpToNext) {
@@ -617,6 +693,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.runState = 'PLAYING';
+    soundEngine.setAmbientActive(true);
     gameEvents.emit('game:resumed');
     this.emitHudSnapshot(true);
   }
@@ -624,6 +701,7 @@ export class GameScene extends Phaser.Scene {
   private triggerGameOver(): void {
     if (this.runState === 'GAME_OVER') return;
     this.runState = 'GAME_OVER';
+    soundEngine.setAmbientActive(false);
 
     soundEngine.playGameOver();
     this.applyControlledShake(280, 0.01);
@@ -642,27 +720,36 @@ export class GameScene extends Phaser.Scene {
     this.playerTurret.setVisible(false);
     this.playerPoolLight.setVisible(false);
     this.targetReticle.setVisible(false);
+    this.manualAimReticle.setVisible(false);
     this.worldHudGraphics.clear();
 
     const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
     const wave = this.getCurrentWave();
-    const { isNewBestTime, isNewBestKills } = updatePersonalBest(
+    const score = calculateRunScore(elapsedSeconds, this.kills, this.level) + this.elitesDefeated * 150;
+    const { isNewBestTime, isNewBestKills, isNewBestScore, isNewBestWave } = updatePersonalBest(
       elapsedSeconds,
       this.kills,
       this.level,
+      wave,
+      score,
     );
 
     this.physics.world.pause();
     this.resetKeyStates();
 
     gameEvents.emit('game:over', {
+      callsign: this.callsign,
       elapsedSeconds,
       kills: this.kills,
+      elitesDefeated: this.elitesDefeated,
       level: this.level,
       wave,
+      score,
       upgrades: { ...this.acquiredUpgrades },
       isNewBestTime,
       isNewBestKills,
+      isNewBestScore,
+      isNewBestWave,
     });
   }
 
@@ -683,6 +770,7 @@ export class GameScene extends Phaser.Scene {
     this.simTimeMs += delta;
 
     this.updateEnvironmentAnimations(delta, this.simTimeMs);
+    this.updateWaveProgression(delta);
     this.updatePlayerMovement(delta);
     this.updatePlayerRegenAndShield(delta);
     this.updateEnemySpawning(delta);
@@ -747,9 +835,15 @@ export class GameScene extends Phaser.Scene {
     if (this.cursors?.up.isDown || this.wasd?.up.isDown) moveY -= 1;
     if (this.cursors?.down.isDown || this.wasd?.down.isDown) moveY += 1;
 
-    const moving = moveX !== 0 || moveY !== 0;
+    if (moveX === 0 && moveY === 0 && (this.touchMoveVec.x !== 0 || this.touchMoveVec.y !== 0)) {
+      moveX = this.touchMoveVec.x;
+      moveY = this.touchMoveVec.y;
+    }
+
+    const moving = Math.hypot(moveX, moveY) > 0.05;
 
     if (moving) {
+      this.hasMoved = true;
       const length = Math.hypot(moveX, moveY);
       const nx = moveX / length;
       const ny = moveY / length;
@@ -821,25 +915,83 @@ export class GameScene extends Phaser.Scene {
     return Math.floor(this.elapsedMs / 30000) + 1;
   }
 
+  private emitAnnouncement(
+    title: string,
+    subtitle: string,
+    tone: HudAnnouncement['tone'],
+  ): void {
+    this.announcementSeq += 1;
+    gameEvents.emit('game:announcement', {
+      id: this.announcementSeq,
+      title,
+      subtitle,
+      tone,
+    });
+  }
+
+  private updateWaveProgression(delta: number): void {
+    const wave = this.getCurrentWave();
+    if (wave > this.lastAnnouncedWave) {
+      this.lastAnnouncedWave = wave;
+      const isMilestone = wave >= 2;
+      soundEngine.playWaveAlert(isMilestone);
+
+      if (isMilestone) {
+        const eliteKind: EnemyKind =
+          wave >= 4 ? (wave % 2 === 0 ? 'brute' : 'rusher') : wave === 3 ? 'rusher' : 'stalker';
+        this.spawnEnemy(eliteKind, true);
+        this.emitAnnouncement(
+          `WAVE ${String(wave).padStart(2, '0')} // ELITE DETECTED`,
+          `Armoured ${eliteKind.toUpperCase()} unit breached perimeter`,
+          'amber',
+        );
+      } else {
+        this.emitAnnouncement(
+          `WAVE ${String(wave).padStart(2, '0')} // ESCALATION`,
+          'Hostile swarm density increasing',
+          'teal',
+        );
+      }
+    }
+
+    // Periodic elite deployments in mid/late waves
+    if (this.elapsedMs >= 45000) {
+      this.eliteSpawnTimerMs -= delta;
+      if (this.eliteSpawnTimerMs <= 0) {
+        const elapsedSec = this.elapsedMs / 1000;
+        const eliteKind = this.pickEnemyKind(elapsedSec);
+        this.spawnEnemy(eliteKind, true);
+        soundEngine.playWaveAlert(true);
+        this.emitAnnouncement(
+          'ELITE SIGNAL // WARNING',
+          `High-threat ${eliteKind.toUpperCase()} inbound`,
+          'crimson',
+        );
+        this.eliteSpawnTimerMs = Math.max(22000, 38000 - wave * 2400);
+      }
+    }
+  }
+
   private updateEnemySpawning(delta: number): void {
     this.spawnTimerMs -= delta;
     if (this.spawnTimerMs > 0) return;
 
     const elapsedSec = this.elapsedMs / 1000;
-    const maxEnemies = Math.min(85, Math.round(18 + elapsedSec * 0.65));
+    const wave = this.getCurrentWave();
+    // Balanced dynamic difficulty curve with sensible upper cap
+    const maxEnemies = Math.min(75, Math.round(14 + elapsedSec * 0.45 + (wave - 1) * 2.5));
     const activeCount = this.enemies.countActive(true);
 
     if (activeCount < maxEnemies) {
-      // Progressive multi-spawn packs as survival time deepens
-      const packSize = elapsedSec > 90 ? 3 : elapsedSec > 35 ? 2 : 1;
+      const packSize = elapsedSec > 105 ? 3 : elapsedSec > 40 ? 2 : 1;
       const toSpawn = Math.min(packSize, maxEnemies - activeCount);
       for (let i = 0; i < toSpawn; i += 1) {
-        this.spawnEnemy(this.pickEnemyKind(elapsedSec));
+        this.spawnEnemy(this.pickEnemyKind(elapsedSec), false);
       }
     }
 
-    // Spawn interval smoothly tightens from 1250ms down to 280ms
-    const baseInterval = Math.max(280, 1250 - elapsedSec * 9.5);
+    // Spawn interval tightens smoothly from 1350ms down to 320ms
+    const baseInterval = Math.max(320, 1350 - elapsedSec * 7.5 - (wave - 1) * 45);
     this.spawnTimerMs = baseInterval * (0.85 + Math.random() * 0.3);
   }
 
@@ -856,11 +1008,11 @@ export class GameScene extends Phaser.Scene {
     return 'stalker';
   }
 
-  private spawnEnemy(kind: EnemyKind): void {
+  private spawnEnemy(kind: EnemyKind, isElite = false): void {
     const cfg = ENEMY_ARCHETYPES[kind];
     const cam = this.cameras.main;
     const view = cam.worldView;
-    const margin = 72;
+    const margin = 78;
 
     // Pick a random edge just outside the visible viewport
     const edge = Math.floor(Math.random() * 4);
@@ -889,41 +1041,49 @@ export class GameScene extends Phaser.Scene {
 
     // Ensure enemies never spawn directly on top of the player if player hugs a wall
     const distToPlayer = Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y);
-    if (distToPlayer < 260) {
+    if (distToPlayer < 290) {
       const awayAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, ARENA.width / 2, ARENA.height / 2);
-      x = Phaser.Math.Clamp(this.player.x + Math.cos(awayAngle) * 340, minBound, maxBoundX);
-      y = Phaser.Math.Clamp(this.player.y + Math.sin(awayAngle) * 340, minBound, maxBoundY);
+      x = Phaser.Math.Clamp(this.player.x + Math.cos(awayAngle) * 360, minBound, maxBoundX);
+      y = Phaser.Math.Clamp(this.player.y + Math.sin(awayAngle) * 360, minBound, maxBoundY);
     }
 
     const elapsedSec = this.elapsedMs / 1000;
-    const hpScale = 1 + elapsedSec * 0.013;
-    const speedScale = 1 + Math.min(0.45, elapsedSec * 0.0022);
+    const wave = this.getCurrentWave();
+    const hpScale = (1 + elapsedSec * 0.01 + (wave - 1) * 0.08) * (isElite ? 2.5 : 1);
+    const speedScale = (1 + Math.min(0.42, elapsedSec * 0.0017 + (wave - 1) * 0.022)) * (isElite ? 1.12 : 1);
 
     const enemy = this.enemies.create(x, y, cfg.textureKey) as EnemyEntity;
-    enemy.setDepth(12);
+    enemy.setDepth(isElite ? 14 : 12);
     enemy.setCollideWorldBounds(true);
 
     const body = enemy.body as Phaser.Physics.Arcade.Body;
+    const effectiveRadius = isElite ? Math.round(cfg.radius * 1.18) : cfg.radius;
     body.setCircle(
-      cfg.radius,
-      enemy.width / 2 - cfg.radius,
-      enemy.height / 2 - cfg.radius,
+      effectiveRadius,
+      enemy.width / 2 - effectiveRadius,
+      enemy.height / 2 - effectiveRadius,
     );
 
     enemy.enemyKind = kind;
+    enemy.isElite = isElite;
     enemy.maxHp = Math.round(cfg.baseHp * hpScale);
     enemy.hp = enemy.maxHp;
     enemy.moveSpeed = cfg.baseSpeed * speedScale;
-    enemy.contactDamage = cfg.contactDamage;
-    enemy.xpValue = cfg.xpValue;
-    enemy.largeOrb = cfg.largeOrb;
+    enemy.contactDamage = Math.round(cfg.contactDamage * (isElite ? 1.35 : 1));
+    enemy.xpValue = Math.round(cfg.xpValue * (isElite ? 3 : 1));
+    enemy.largeOrb = isElite || cfg.largeOrb;
     enemy.hitFlashUntil = 0;
     enemy.knockbackVx = 0;
     enemy.knockbackVy = 0;
-    enemy.spawnAnimUntil = this.simTimeMs + 180;
+    enemy.spawnAnimUntil = this.simTimeMs + 190;
     enemy.hitScaleBoost = 0;
     enemy.setScale(0.4);
     enemy.setAlpha(0.35);
+
+    if (isElite) {
+      this.spawnRingPulse(x, y, PALETTE.amberMain, 18, 86, 360);
+      this.spawnRingPulse(x, y, PALETTE.violetMain, 10, 58, 280);
+    }
   }
 
   private updateEnemies(delta: number): void {
@@ -943,15 +1103,16 @@ export class GameScene extends Phaser.Scene {
       }
 
       // Smooth spawn materialization & hit recoil scale punch
-      let baseScale = 1;
+      const eliteScale = enemy.isElite ? 1.24 : 1;
+      let baseScale = eliteScale;
       if (enemy.spawnAnimUntil > 0) {
         const remaining = enemy.spawnAnimUntil - this.simTimeMs;
         if (remaining <= 0) {
           enemy.spawnAnimUntil = 0;
           enemy.setAlpha(1);
         } else {
-          const progress = 1 - remaining / 180;
-          baseScale = 0.4 + 0.6 * progress;
+          const progress = 1 - remaining / 190;
+          baseScale = eliteScale * (0.4 + 0.6 * progress);
           enemy.setAlpha(0.35 + 0.65 * progress);
         }
       }
@@ -1027,6 +1188,50 @@ export class GameScene extends Phaser.Scene {
   private updateAutoTargetingAndShooting(delta: number): void {
     this.fireCooldownMs = Math.max(0, this.fireCooldownMs - delta);
 
+    if (this.visualSettings.combatMode === 'manual') {
+      this.lockedTarget = null;
+      this.targetReticle.setVisible(false);
+
+      const pointer = this.input.activePointer;
+      if (typeof this.touchAimAngle === 'number' && this.touchFireActive) {
+        this.manualAimAngle = this.touchAimAngle;
+        this.manualAimReticle.setVisible(false);
+      } else if (this.pointerAimActive && pointer && !pointer.wasTouch) {
+        const worldPoint = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+        this.manualAimAngle = Phaser.Math.Angle.Between(
+          this.player.x,
+          this.player.y,
+          worldPoint.x,
+          worldPoint.y,
+        );
+        this.manualAimReticle.setVisible(true);
+        this.manualAimReticle.setPosition(worldPoint.x, worldPoint.y);
+        const cooldownScale = this.fireCooldownMs > 0 ? 1.15 : 0.96;
+        this.manualAimReticle.setScale(cooldownScale);
+        this.manualAimReticle.setAlpha(this.fireCooldownMs > 0 ? 0.72 : 0.95);
+      } else {
+        this.manualAimReticle.setVisible(false);
+      }
+
+      this.playerTurret.rotation = Phaser.Math.Angle.RotateTo(
+        this.playerTurret.rotation,
+        this.manualAimAngle,
+        0.45,
+      );
+
+      const mouseFiring = Boolean(pointer && !pointer.wasTouch && pointer.isDown && pointer.leftButtonDown());
+      const keyFiring = Boolean(this.spaceKey?.isDown);
+      const wantsFire = mouseFiring || keyFiring || this.touchFireActive;
+
+      if (wantsFire && this.fireCooldownMs <= 0) {
+        this.fireVolley(this.manualAimAngle);
+        this.fireCooldownMs = this.stats.fireRateMs;
+      }
+      return;
+    }
+
+    // Auto-Fire mode: lock onto nearest valid enemy in range
+    this.manualAimReticle.setVisible(false);
     const nearest = this.findNearestEnemy(this.stats.targetRange);
     this.lockedTarget = nearest;
 
@@ -1037,10 +1242,11 @@ export class GameScene extends Phaser.Scene {
         nearest.x,
         nearest.y,
       );
+      this.manualAimAngle = targetAngle;
       this.playerTurret.rotation = Phaser.Math.Angle.RotateTo(
         this.playerTurret.rotation,
         targetAngle,
-        0.24,
+        0.26,
       );
 
       if (this.visualSettings.showTargetReticle) {
@@ -1048,7 +1254,7 @@ export class GameScene extends Phaser.Scene {
         this.targetReticle.setPosition(nearest.x, nearest.y);
         this.targetReticle.rotation += (delta / 1000) * 1.8;
         const pulse = 1 + Math.sin(this.simTimeMs * 0.012) * 0.06;
-        const reticleScale = (nearest.enemyKind === 'brute' ? 1.28 : 0.92) * pulse;
+        const reticleScale = (nearest.enemyKind === 'brute' || nearest.isElite ? 1.32 : 0.92) * pulse;
         this.targetReticle.setScale(reticleScale);
       } else {
         this.targetReticle.setVisible(false);
@@ -1085,6 +1291,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private fireVolley(baseAngle: number): void {
+    this.hasFired = true;
     const count = this.stats.projectileCount;
     const spreadStep = 0.115;
     const startOffset = -((count - 1) * spreadStep) / 2;
@@ -1198,22 +1405,31 @@ export class GameScene extends Phaser.Scene {
   private destroyEnemy(enemy: EnemyEntity): void {
     const ex = enemy.x;
     const ey = enemy.y;
-    const isHeavy = enemy.enemyKind === 'brute';
+    const isHeavy = enemy.enemyKind === 'brute' || enemy.isElite;
+    const isElite = enemy.isElite;
 
     this.kills += 1;
+    if (isElite) {
+      this.elitesDefeated += 1;
+    }
 
     // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + restrained shockwave
-    const smokeCount = this.visualSettings.reducedMotion ? 2 : isHeavy ? 8 : 4;
-    const shardCount = this.visualSettings.reducedMotion ? 4 : isHeavy ? 16 : 9;
+    const smokeCount = this.visualSettings.reducedMotion ? 2 : isElite ? 12 : isHeavy ? 8 : 4;
+    const shardCount = this.visualSettings.reducedMotion ? 4 : isElite ? 22 : isHeavy ? 16 : 9;
 
     this.smokeEmitter.setParticleTint(0x282f3a);
     this.smokeEmitter.explode(smokeCount, ex, ey);
-    this.sparkEmitter.setParticleTint(isHeavy ? PALETTE.amberCore : PALETTE.redBright);
+    this.sparkEmitter.setParticleTint(isElite ? PALETTE.violetCore : isHeavy ? PALETTE.amberCore : PALETTE.redBright);
     this.sparkEmitter.explode(shardCount, ex, ey);
-    this.glowEmitter.setParticleTint(isHeavy ? PALETTE.amberMain : PALETTE.redMain);
-    this.glowEmitter.explode(isHeavy ? 4 : 2, ex, ey);
+    this.glowEmitter.setParticleTint(isElite ? PALETTE.amberMain : isHeavy ? PALETTE.amberMain : PALETTE.redMain);
+    this.glowEmitter.explode(isElite ? 6 : isHeavy ? 4 : 2, ex, ey);
 
-    if (isHeavy) {
+    if (isElite) {
+      this.spawnRingPulse(ex, ey, PALETTE.amberMain, 20, 118, 320);
+      this.spawnRingPulse(ex, ey, PALETTE.violetMain, 14, 86, 260);
+      this.applyControlledShake(140, 0.0055);
+      this.emitAnnouncement('ELITE NEUTRALIZED', '+150 Tactical Bonus · Radiant Shard Dropped', 'violet');
+    } else if (isHeavy) {
       this.spawnRingPulse(ex, ey, PALETTE.amberMain, 18, 90, 260);
       this.applyControlledShake(105, 0.004);
     } else {
@@ -1320,6 +1536,7 @@ export class GameScene extends Phaser.Scene {
     orb.destroy();
 
     soundEngine.playXpPickup(isLarge);
+    this.hasCollectedXp = true;
     this.xp += value;
 
     if (this.xp >= this.xpToNext) {
@@ -1399,9 +1616,18 @@ export class GameScene extends Phaser.Scene {
 
       const isBrute = enemy.enemyKind === 'brute';
 
+      // Elite enemy distinct reactive amber-violet ring indicator
+      if (enemy.isElite) {
+        const eliteRadius = isBrute ? 32 : 24;
+        this.worldHudGraphics.lineStyle(2, PALETTE.amberMain, 0.78);
+        this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, eliteRadius);
+        this.worldHudGraphics.lineStyle(1.2, PALETTE.violetMain, 0.65);
+        this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, eliteRadius + 4);
+      }
+
       // Accessibility: high-contrast silhouette ring & attack anticipation ring
       if (this.visualSettings.highContrastUnits) {
-        const ringRadius = isBrute ? 27 : enemy.enemyKind === 'rusher' ? 17 : 19;
+        const ringRadius = (isBrute ? 27 : enemy.enemyKind === 'rusher' ? 17 : 19) * (enemy.isElite ? 1.2 : 1);
         this.worldHudGraphics.lineStyle(1.5, PALETTE.ivoryCore, 0.55);
         this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, ringRadius);
       } else if (!this.visualSettings.reducedMotion) {
@@ -1410,7 +1636,7 @@ export class GameScene extends Phaser.Scene {
         const dSq = dx * dx + dy * dy;
         const warnDistSq = isBrute ? 115 * 115 : 92 * 92;
         if (dSq < warnDistSq) {
-          const warnRadius = isBrute ? 28 : 19;
+          const warnRadius = (isBrute ? 28 : 19) * (enemy.isElite ? 1.2 : 1);
           this.worldHudGraphics.lineStyle(1.3, PALETTE.amberMain, 0.42);
           this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, warnRadius);
         }
@@ -1418,16 +1644,19 @@ export class GameScene extends Phaser.Scene {
 
       // Clean world-space mini health bars above damaged enemies
       if (this.visualSettings.showEnemyHealthBars && enemy.hp < enemy.maxHp && enemy.hp > 0) {
-        const barW = isBrute ? 40 : 24;
-        const barH = isBrute ? 3.5 : 2.5;
-        const offsetY = isBrute ? 31 : 22;
+        const barW = enemy.isElite ? 44 : isBrute ? 40 : 24;
+        const barH = enemy.isElite || isBrute ? 3.5 : 2.5;
+        const offsetY = (isBrute ? 31 : 22) * (enemy.isElite ? 1.22 : 1);
         const bx = enemy.x - barW / 2;
         const by = enemy.y - offsetY;
         const ratio = Phaser.Math.Clamp(enemy.hp / enemy.maxHp, 0, 1);
 
         this.worldHudGraphics.fillStyle(0x090b0f, 0.88);
         this.worldHudGraphics.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-        this.worldHudGraphics.fillStyle(isBrute ? PALETTE.amberMain : PALETTE.redMain, 0.94);
+        this.worldHudGraphics.fillStyle(
+          enemy.isElite ? PALETTE.violetMain : isBrute ? PALETTE.amberMain : PALETTE.redMain,
+          0.94,
+        );
         this.worldHudGraphics.fillRect(bx, by, Math.max(2, Math.round(barW * ratio)), barH);
       }
     }
@@ -1487,6 +1716,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   private buildHudSnapshot(): HudSnapshot {
+    const fireCooldownRatio =
+      this.stats.fireRateMs > 0
+        ? Math.max(0, Math.min(1, this.fireCooldownMs / this.stats.fireRateMs))
+        : 0;
     return {
       hp: Math.ceil(this.stats.hp),
       maxHp: this.stats.maxHp,
@@ -1495,7 +1728,13 @@ export class GameScene extends Phaser.Scene {
       level: this.level,
       elapsedSeconds: Math.floor(this.elapsedMs / 1000),
       kills: this.kills,
+      elitesDefeated: this.elitesDefeated,
       wave: this.getCurrentWave(),
+      combatMode: this.visualSettings.combatMode,
+      fireCooldownRatio,
+      hasMoved: this.hasMoved,
+      hasFired: this.hasFired,
+      hasCollectedXp: this.hasCollectedXp,
       upgrades: { ...this.acquiredUpgrades },
     };
   }

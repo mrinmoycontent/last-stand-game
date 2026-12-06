@@ -1,16 +1,42 @@
-import { Pause, ShieldAlert, Volume2, VolumeX } from 'lucide-react';
+import { CheckCircle2, Crosshair, Pause, ShieldAlert, Volume2, VolumeX, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
-import type { HudSnapshot } from '../game/types';
+import { gameEvents } from '../game/events/gameEvents';
+import type { HudAnnouncement, HudSnapshot, TouchControlsMode } from '../game/types';
 import { formatDuration } from '../game/utils/format';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
+  callsign: string;
+  announcement: HudAnnouncement | null;
+  showTutorial: boolean;
+  touchControlsMode: TouchControlsMode;
   muted: boolean;
   onPause: () => void;
   onToggleMute: () => void;
+  onToggleCombatMode: () => void;
+  onDismissTutorial: () => void;
 }
 
-export function HudOverlay({ hud, muted, onPause, onToggleMute }: HudOverlayProps) {
+const ANNOUNCEMENT_TONES: Record<HudAnnouncement['tone'], string> = {
+  amber: 'border-[#D98A2B]/70 bg-[#18140E]/90 text-[#E5AA56]',
+  teal: 'border-[#4D9A9B]/70 bg-[#0F1719]/90 text-[#72B9B8]',
+  violet: 'border-[#8B64C7]/70 bg-[#15111D]/90 text-[#E9DDF8]',
+  crimson: 'border-[#C24B45]/80 bg-[#1B1011]/90 text-[#F3D4CC]',
+};
+
+export function HudOverlay({
+  hud,
+  callsign,
+  announcement,
+  showTutorial,
+  touchControlsMode,
+  muted,
+  onPause,
+  onToggleMute,
+  onToggleCombatMode,
+  onDismissTutorial,
+}: HudOverlayProps) {
   const hpRatio = hud.maxHp > 0 ? Math.max(0, Math.min(1, hud.hp / hud.maxHp)) : 0;
   const xpRatio = hud.xpToNext > 0 ? Math.max(0, Math.min(1, hud.xp / hud.xpToNext)) : 0;
   const lowHp = hpRatio <= 0.3;
@@ -32,80 +58,187 @@ export function HudOverlay({ hud, muted, onPause, onToggleMute }: HudOverlayProp
     prevHpRatioRef.current = hpRatio;
   }, [hpRatio]);
 
+  // Detect coarse pointer / touch capability for automatic mobile controls
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  useEffect(() => {
+    const checkTouch = () => {
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const smallViewport = window.innerWidth <= 820 && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+      setIsTouchDevice(coarse || smallViewport);
+    };
+    checkTouch();
+    window.addEventListener('resize', checkTouch);
+    return () => window.removeEventListener('resize', checkTouch);
+  }, []);
+
+  const showTouchPads =
+    touchControlsMode === 'always' || (touchControlsMode === 'auto' && isTouchDevice);
+
+  // Auto-dismiss tutorial cleanly once player completes all 3 core actions
+  const tutorialComplete = hud.hasMoved && hud.hasFired && hud.hasCollectedXp;
+  useEffect(() => {
+    if (!showTutorial || !tutorialComplete) return;
+    const timer = window.setTimeout(() => {
+      onDismissTutorial();
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [showTutorial, tutorialComplete, onDismissTutorial]);
+
+  // Virtual touch thumbstick & fire pad state
+  const movePadRef = useRef<HTMLDivElement | null>(null);
+  const firePadRef = useRef<HTMLDivElement | null>(null);
+  const [moveKnob, setMoveKnob] = useState({ x: 0, y: 0 });
+  const [fireKnob, setFireKnob] = useState({ x: 0, y: 0, active: false });
+
+  const updateTouchMove = (clientX: number, clientY: number) => {
+    const el = movePadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = rect.width * 0.36;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy) || 1;
+    const clamped = Math.min(dist, maxR);
+    const nx = (dx / dist) * (clamped / maxR);
+    const ny = (dy / dist) * (clamped / maxR);
+    setMoveKnob({ x: (dx / dist) * clamped, y: (dy / dist) * clamped });
+    gameEvents.emit('cmd:touch-move', { x: nx, y: ny });
+  };
+
+  const resetTouchMove = () => {
+    setMoveKnob({ x: 0, y: 0 });
+    gameEvents.emit('cmd:touch-move', { x: 0, y: 0 });
+  };
+
+  const updateTouchFire = (clientX: number, clientY: number) => {
+    const el = firePadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = rect.width * 0.36;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, maxR);
+    const angle = dist > 6 ? Math.atan2(dy, dx) : undefined;
+    setFireKnob({
+      x: dist > 0 ? (dx / dist) * clamped : 0,
+      y: dist > 0 ? (dy / dist) * clamped : 0,
+      active: true,
+    });
+    gameEvents.emit('cmd:touch-fire', { active: true, angle });
+  };
+
+  const resetTouchFire = () => {
+    setFireKnob({ x: 0, y: 0, active: false });
+    gameEvents.emit('cmd:touch-fire', { active: false });
+  };
+
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between overflow-hidden">
       {/* Top Tactical Instrumentation Strip */}
-      <header className="flex items-start justify-between gap-2.5 px-3.5 pt-3.5 sm:px-6 sm:pt-5">
-        {/* Left: Hull Integrity Gauge */}
-        <div
-          className={`irn-bezel w-44 rounded border px-3 py-2 backdrop-blur-md transition-colors sm:w-64 sm:px-3.5 sm:py-2.5 ${
-            lowHp ? 'border-[#C24B45]/75' : 'border-[#2B323F]'
-          }`}
-        >
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[0.16em] text-[#EDE8DC] uppercase">
-              {lowHp ? (
-                <ShieldAlert className="h-3.5 w-3.5 animate-pulse text-[#C24B45]" />
-              ) : (
-                <span className="h-2 w-2 rounded-xs bg-[#4D9A9B]" />
-              )}
-              <span>{lowHp ? 'Hull Critical' : 'Hull Integrity'}</span>
-            </span>
-            <span
-              className={`font-mono text-xs font-semibold tabular-nums ${
-                lowHp ? 'text-[#E5AA56]' : 'text-[#EDE8DC]'
+      <div className="flex w-full flex-col items-center">
+        <header className="flex w-full flex-wrap items-start justify-between gap-2 px-3 pt-3 sm:flex-nowrap sm:gap-3 sm:px-6 sm:pt-4">
+          {/* Left: Operator Callsign & Hull Integrity */}
+          <div
+            className={`irn-bezel order-1 w-[176px] max-w-[50vw] rounded border px-2.5 py-2 backdrop-blur-md transition-colors sm:w-64 sm:px-3.5 sm:py-2.5 ${
+              lowHp ? 'border-[#C24B45]/75' : 'border-[#2B323F]'
+            }`}
+          >
+            <div className="mb-1 flex items-center justify-between gap-2 border-b border-white/8 pb-1 font-mono text-[10px]">
+              <span className="truncate font-semibold tracking-wider text-[#D98A2B] uppercase">
+                OP // {callsign}
+              </span>
+              <span className="shrink-0 text-[#AD8AE4] tabular-nums">
+                LVL {String(hud.level).padStart(2, '0')}
+              </span>
+            </div>
+
+            <div className="mb-1 flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider text-[#EDE8DC] uppercase">
+                {lowHp ? (
+                  <ShieldAlert className="h-3 w-3 animate-pulse text-[#C24B45]" />
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-xs bg-[#4D9A9B]" />
+                )}
+                <span>{lowHp ? 'Critical' : 'Hull'}</span>
+              </span>
+              <span
+                className={`font-mono text-[11px] font-semibold tabular-nums sm:text-xs ${
+                  lowHp ? 'text-[#E5AA56]' : 'text-[#EDE8DC]'
+                }`}
+              >
+                {hud.hp}
+                <span className="text-[#A6A094]">/{hud.maxHp}</span>
+              </span>
+            </div>
+
+            <div className="relative h-2 w-full overflow-hidden rounded-xs border border-white/10 bg-[#0B0D11]">
+              <div
+                className="absolute inset-y-0 left-0 bg-[#D98A2B]/65 transition-[width] duration-500 ease-out"
+                style={{ width: `${trailHpRatio * 100}%` }}
+              />
+              <div
+                className={`relative h-full transition-[width] duration-150 ease-out ${
+                  lowHp
+                    ? 'bg-linear-to-r from-[#8C312D] to-[#C24B45]'
+                    : 'bg-linear-to-r from-[#2C5E60] via-[#4D9A9B] to-[#72B9B8]'
+                }`}
+                style={{ width: `${hpRatio * 100}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Center: Mission Clock & Sector Wave (wraps cleanly onto second row on narrow mobile) */}
+          <div className="irn-bezel relative order-3 flex w-full items-center justify-center gap-3 rounded border border-[#2B323F] px-3 py-1.5 text-center backdrop-blur-md sm:order-2 sm:w-auto sm:flex-col sm:gap-0 sm:px-5 sm:py-2">
+            <div className="absolute inset-x-3 top-0 h-0.5 bg-[#D98A2B]/75" />
+            <div className="font-mono text-base font-bold tracking-tight text-[#EDE8DC] tabular-nums sm:text-2xl">
+              {formatDuration(hud.elapsedSeconds)}
+            </div>
+            <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-wider uppercase tabular-nums sm:mt-0.5 sm:text-[11px]">
+              <span className="text-[#D98A2B]">Wave {String(hud.wave).padStart(2, '0')}</span>
+              <span aria-hidden="true" className="text-[#2B323F]">
+                |
+              </span>
+              <span className="text-[#EDE8DC]">{hud.kills} Defeated</span>
+            </div>
+          </div>
+
+          {/* Right: Combat Mode Live Switcher & System Controls */}
+          <div
+            className="pointer-events-auto order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2"
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleCombatMode();
+              }}
+              title="Switch Manual / Auto-Fire mode live"
+              aria-label={`Combat mode: ${hud.combatMode}. Click to switch.`}
+              className={`irn-bezel flex h-9 items-center gap-1.5 rounded border px-2 font-mono text-[10px] font-semibold tracking-wider uppercase backdrop-blur-md transition-colors sm:h-10 sm:gap-2 sm:px-3 sm:text-[11px] ${
+                hud.combatMode === 'manual'
+                  ? 'border-[#D98A2B]/65 text-[#E5AA56] hover:border-[#E5AA56]'
+                  : 'border-[#4D9A9B]/65 text-[#72B9B8] hover:border-[#72B9B8]'
               }`}
             >
-              {hud.hp}
-              <span className="text-[#A6A094]">/{hud.maxHp}</span>
-            </span>
-          </div>
+              <Crosshair className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">
+                {hud.combatMode === 'manual' ? 'Manual' : 'Auto-Fire'}
+              </span>
+              <span className="sm:hidden">{hud.combatMode === 'manual' ? 'MAN' : 'AUTO'}</span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  hud.fireCooldownRatio > 0.1 ? 'bg-[#D98A2B]/50' : 'bg-[#EDE8DC]'
+                }`}
+              />
+            </button>
 
-          <div className="relative h-2.5 w-full overflow-hidden rounded-xs border border-white/10 bg-[#0B0D11]">
-            {/* Trailing damage ghost bar */}
-            <div
-              className="absolute inset-y-0 left-0 bg-[#D98A2B]/65 transition-[width] duration-500 ease-out"
-              style={{ width: `${trailHpRatio * 100}%` }}
-            />
-            {/* Active health bar */}
-            <div
-              className={`relative h-full transition-[width] duration-150 ease-out ${
-                lowHp
-                  ? 'bg-linear-to-r from-[#8C312D] to-[#C24B45]'
-                  : 'bg-linear-to-r from-[#2C5E60] via-[#4D9A9B] to-[#72B9B8]'
-              }`}
-              style={{ width: `${hpRatio * 100}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Center: Mission Clock & Sector Wave */}
-        <div className="irn-bezel relative flex flex-col items-center rounded border border-[#2B323F] px-4 py-1.5 text-center backdrop-blur-md sm:px-6 sm:py-2">
-          <div className="absolute inset-x-4 top-0 h-0.5 bg-[#D98A2B]/75" />
-          <div className="font-mono text-xl font-bold tracking-tight text-[#EDE8DC] tabular-nums sm:text-3xl">
-            {formatDuration(hud.elapsedSeconds)}
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] font-semibold tracking-[0.14em] uppercase tabular-nums sm:text-[11px]">
-            <span className="text-[#D98A2B]">Wave {String(hud.wave).padStart(2, '0')}</span>
-            <span aria-hidden="true" className="text-[#2B323F]">
-              |
-            </span>
-            <span className="text-[#AD8AE4]">Core {String(hud.level).padStart(2, '0')}</span>
-          </div>
-        </div>
-
-        {/* Right: Neutralized Counter & System Controls */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="irn-bezel rounded border border-[#2B323F] px-3 py-1.5 text-right backdrop-blur-md sm:px-3.5 sm:py-2">
-            <div className="font-mono text-[10px] font-medium tracking-[0.14em] text-[#A6A094] uppercase">
-              Neutralized
-            </div>
-            <div className="font-mono text-lg font-bold leading-tight text-[#EDE8DC] tabular-nums sm:text-xl">
-              {hud.kills}
-            </div>
-          </div>
-
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={(e) => {
@@ -114,7 +247,7 @@ export function HudOverlay({ hud, muted, onPause, onToggleMute }: HudOverlayProp
               }}
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
               title={muted ? 'Unmute audio' : 'Mute audio'}
-              className="flex h-10 w-10 items-center justify-center rounded border border-[#2B323F] bg-[#12151B]/90 text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#EDE8DC]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
+              className="flex h-9 w-9 items-center justify-center rounded border border-[#2B323F] bg-[#12151B]/90 text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#EDE8DC]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B] sm:h-10 sm:w-10"
             >
               {muted ? (
                 <VolumeX className="h-4 w-4 text-[#A6A094]" />
@@ -131,43 +264,194 @@ export function HudOverlay({ hud, muted, onPause, onToggleMute }: HudOverlayProp
               }}
               aria-label="Pause game"
               title="Pause (Esc or P)"
-              className="flex h-10 w-10 items-center justify-center rounded border border-[#2B323F] bg-[#12151B]/90 text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#D98A2B]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
+              className="flex h-9 w-9 items-center justify-center rounded border border-[#2B323F] bg-[#12151B]/90 text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#D98A2B]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B] sm:h-10 sm:w-10"
             >
               <Pause className="h-4 w-4" />
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Bottom Controlled-Violet Reactor Charge Bar */}
-      <footer className="w-full px-3.5 pb-3.5 sm:px-6 sm:pb-5">
-        <div className="irn-bezel rounded border border-[#2B323F] px-3.5 py-2 backdrop-blur-md">
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2.5">
-              <span className="rounded border border-[#8B64C7]/50 bg-[#8B64C7]/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#E9DDF8] tabular-nums">
-                CORE LVL {String(hud.level).padStart(2, '0')}
-              </span>
-              <span className="hidden font-mono text-[10px] tracking-[0.16em] text-[#A6A094] uppercase sm:inline">
-                Containment Shard Charge
-              </span>
-            </div>
-            <span className="font-mono text-xs text-[#EDE8DC] tabular-nums">
-              {hud.xp} <span className="text-[#A6A094]">/ {hud.xpToNext}</span>
-            </span>
-          </div>
-
-          <div className="relative h-2 w-full overflow-hidden rounded-xs border border-white/10 bg-[#0B0D11]">
-            <div
-              className="relative h-full bg-linear-to-r from-[#583D82] via-[#8B64C7] to-[#AD8AE4] transition-[width] duration-200 ease-out"
-              style={{ width: `${xpRatio * 100}%` }}
+        {/* Wave / Milestone / Elite Announcement Toast */}
+        <AnimatePresence>
+          {announcement && (
+            <motion.div
+              key={announcement.id}
+              initial={{ opacity: 0, y: -10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.96 }}
+              transition={{ duration: 0.22 }}
+              className={`mt-2.5 rounded border px-4 py-1.5 text-center shadow-lg backdrop-blur-md ${ANNOUNCEMENT_TONES[announcement.tone]}`}
             >
-              {xpRatio > 0.02 && (
-                <span className="absolute inset-y-0 right-0 w-1 bg-[#EDE8DC]/85" />
-              )}
+              <div className="font-mono text-xs font-bold tracking-[0.18em] uppercase">
+                {announcement.title}
+              </div>
+              <div className="font-mono text-[10px] text-[#EDE8DC]/85">{announcement.subtitle}</div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Bottom Region: Optional First-Time Tutorial, Touch Controls & XP Bar */}
+      <div className="flex flex-col gap-2.5 px-3 pb-3 sm:px-6 sm:pb-4">
+        {/* Skippable First-Time Field Tutorial Micro-Banner */}
+        <AnimatePresence>
+          {showTutorial && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              transition={{ duration: 0.2 }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded border border-[#4D9A9B]/55 bg-[#10141B]/92 px-3.5 py-2.5 shadow-xl backdrop-blur-md"
+            >
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+                <span className="font-mono text-[10px] font-bold tracking-wider text-[#D98A2B] uppercase">
+                  Field Guide:
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono ${
+                    hud.hasMoved ? 'text-[#72B9B8] line-through opacity-75' : 'text-[#EDE8DC]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Move (WASD / Arrows)</span>
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono ${
+                    hud.hasFired ? 'text-[#72B9B8] line-through opacity-75' : 'text-[#EDE8DC]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>
+                    {hud.combatMode === 'manual' ? 'Aim & Fire (LMB / Space)' : 'Auto-Fire Active'}
+                  </span>
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono ${
+                    hud.hasCollectedXp ? 'text-[#AD8AE4] line-through opacity-75' : 'text-[#EDE8DC]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Collect Violet XP</span>
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onDismissTutorial}
+                className="inline-flex items-center gap-1 rounded border border-[#2B323F] bg-[#0D0F13] px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wider text-[#A6A094] uppercase transition-colors hover:border-[#EDE8DC]/40 hover:text-[#EDE8DC]"
+              >
+                <span>Skip</span>
+                <X className="h-3 w-3" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Compact Touch Controls (Non-obstructing bottom corners) */}
+        {showTouchPads && (
+          <div
+            className="flex items-end justify-between px-1 pb-1"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {/* Left Thumbstick: Movement */}
+            <div
+              ref={movePadRef}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                updateTouchMove(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (e.buttons === 0 && e.pressure === 0) return;
+                updateTouchMove(e.clientX, e.clientY);
+              }}
+              onPointerUp={() => resetTouchMove()}
+              onPointerCancel={() => resetTouchMove()}
+              className="pointer-events-auto relative flex h-24 w-24 touch-none items-center justify-center rounded-full border border-[#4D9A9B]/45 bg-[#10141B]/70 backdrop-blur-sm"
+              aria-label="Touch movement pad"
+            >
+              <span className="font-mono text-[9px] tracking-widest text-[#A6A094] uppercase">
+                Move
+              </span>
+              <div
+                className="pointer-events-none absolute h-9 w-9 rounded-full border border-[#72B9B8]/80 bg-[#4D9A9B]/35"
+                style={{ transform: `translate(${moveKnob.x}px, ${moveKnob.y}px)` }}
+              />
+            </div>
+
+            {/* Right Touch Fire / Aim Pad */}
+            {hud.combatMode === 'manual' ? (
+              <div
+                ref={firePadRef}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  updateTouchFire(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (!fireKnob.active) return;
+                  updateTouchFire(e.clientX, e.clientY);
+                }}
+                onPointerUp={() => resetTouchFire()}
+                onPointerCancel={() => resetTouchFire()}
+                className={`pointer-events-auto relative flex h-24 w-24 touch-none items-center justify-center rounded-full border backdrop-blur-sm ${
+                  fireKnob.active
+                    ? 'border-[#E5AA56] bg-[#D98A2B]/30'
+                    : 'border-[#D98A2B]/55 bg-[#10141B]/70'
+                }`}
+                aria-label="Touch aim and fire pad"
+              >
+                <span className="font-mono text-[9px] font-semibold tracking-widest text-[#E5AA56] uppercase">
+                  Aim/Fire
+                </span>
+                <div
+                  className="pointer-events-none absolute h-9 w-9 rounded-full border border-[#E5AA56] bg-[#D98A2B]/40"
+                  style={{ transform: `translate(${fireKnob.x}px, ${fireKnob.y}px)` }}
+                />
+              </div>
+            ) : (
+              <div className="rounded border border-[#4D9A9B]/40 bg-[#10141B]/75 px-3 py-2 font-mono text-[10px] tracking-wider text-[#72B9B8] uppercase">
+                Auto-Fire Active
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bottom Controlled-Violet Reactor Charge Bar */}
+        <footer className="w-full">
+          <div className="irn-bezel rounded border border-[#2B323F] px-3.5 py-2 backdrop-blur-md">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2.5">
+                <span className="rounded border border-[#8B64C7]/50 bg-[#8B64C7]/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#E9DDF8] tabular-nums">
+                  CORE LVL {String(hud.level).padStart(2, '0')}
+                </span>
+                <span className="hidden font-mono text-[10px] tracking-[0.16em] text-[#A6A094] uppercase sm:inline">
+                  Containment Shard Charge ({Math.round(xpRatio * 100)}%)
+                </span>
+              </div>
+              <span className="font-mono text-xs text-[#EDE8DC] tabular-nums">
+                {hud.xp} <span className="text-[#A6A094]">/ {hud.xpToNext}</span>
+              </span>
+            </div>
+
+            <div className="relative h-2 w-full overflow-hidden rounded-xs border border-white/10 bg-[#0B0D11]">
+              <div
+                className="relative h-full bg-linear-to-r from-[#583D82] via-[#8B64C7] to-[#AD8AE4] transition-[width] duration-200 ease-out"
+                style={{ width: `${xpRatio * 100}%` }}
+              >
+                {xpRatio > 0.02 && (
+                  <span className="absolute inset-y-0 right-0 w-1 bg-[#EDE8DC]/85" />
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      </div>
     </div>
   );
 }

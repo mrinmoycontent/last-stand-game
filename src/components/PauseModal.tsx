@@ -1,15 +1,17 @@
-import { Home, Play, RotateCcw, SlidersHorizontal, Wrench } from 'lucide-react';
-import { motion } from 'motion/react';
+import { BookOpen, Home, Play, RotateCcw, SlidersHorizontal, Wrench } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
 import { UPGRADE_BY_ID } from '../game/config/upgrades';
 import type { HudSnapshot, UpgradeId, VisualSettings } from '../game/types';
 import { formatDuration } from '../game/utils/format';
+import { FieldManualModal } from './FieldManualModal';
 import { SettingsPanel } from './SettingsPanel';
 import { UPGRADE_ACCENT_STYLES, UpgradeIcon } from './UpgradeIcon';
 
 interface PauseModalProps {
   hud: HudSnapshot;
+  callsign: string;
   muted: boolean;
   volume: number;
   isFullscreen: boolean;
@@ -21,10 +23,12 @@ interface PauseModalProps {
   onVolumeChange: (nextVolume: number) => void;
   onToggleFullscreen: () => void;
   onUpdateVisualSettings: (next: VisualSettings) => void;
+  onReplayTutorial: () => void;
 }
 
 export function PauseModal({
   hud,
+  callsign,
   muted,
   volume,
   isFullscreen,
@@ -36,8 +40,11 @@ export function PauseModal({
   onVolumeChange,
   onToggleFullscreen,
   onUpdateVisualSettings,
+  onReplayTutorial,
 }: PauseModalProps) {
   const [tab, setTab] = useState<'status' | 'settings'>('status');
+  const [showManual, setShowManual] = useState(false);
+
   const activeUpgrades = (Object.entries(hud.upgrades) as Array<[UpgradeId, number]>).filter(
     ([, rank]) => rank > 0,
   );
@@ -62,10 +69,10 @@ export function PauseModal({
       >
         <div className="irn-hazard-stripe absolute inset-x-0 top-0 h-1.5 border-b border-[#2B323F]" />
 
-        <div className="mt-1 flex items-start justify-between gap-4">
+        <div className="mt-1 flex items-start justify-between gap-3">
           <div>
             <div className="font-mono text-[10px] font-semibold tracking-[0.2em] text-[#D98A2B] uppercase">
-              Reactor Standby // Paused
+              Standby // OP {callsign}
             </div>
             <h2
               id="pause-title"
@@ -91,9 +98,21 @@ export function PauseModal({
             </button>
             <button
               type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                setShowManual(true);
+              }}
+              title="How to Play"
+              aria-label="How to Play"
+              className="flex h-8 w-8 items-center justify-center rounded-xs text-[#A6A094] transition-colors hover:text-[#72B9B8]"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => switchTab('settings')}
-              title="System Config"
-              aria-label="System Config"
+              title="Settings"
+              aria-label="Settings"
               className={`flex h-8 w-8 items-center justify-center rounded-xs transition-colors ${
                 tab === 'settings'
                   ? 'bg-[#1D232E] text-[#E5AA56]'
@@ -119,7 +138,7 @@ export function PauseModal({
               </div>
               <div className="border-x border-[#2B323F] px-2">
                 <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-                  Neutralized
+                  Defeated
                 </div>
                 <div className="mt-0.5 font-mono text-lg font-semibold text-[#EDE8DC] tabular-nums">
                   {hud.kills}
@@ -135,9 +154,27 @@ export function PauseModal({
               </div>
             </div>
 
+            {/* Quick How to Play access button */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                setShowManual(true);
+              }}
+              className="mt-3 flex w-full items-center justify-between rounded border border-[#2B323F] bg-[#0D0F13]/75 px-3.5 py-2 text-xs text-[#EDE8DC] transition-colors hover:border-[#4D9A9B]/60"
+            >
+              <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase">
+                <BookOpen className="h-3.5 w-3.5 text-[#72B9B8]" />
+                <span>Open How to Play Manual</span>
+              </span>
+              <span className="font-mono text-[10px] text-[#A6A094]">
+                {visualSettings.combatMode === 'manual' ? 'MANUAL' : 'AUTO-FIRE'}
+              </span>
+            </button>
+
             {/* Active Equipment Modules */}
             {activeUpgrades.length > 0 && (
-              <div className="mt-5">
+              <div className="mt-4">
                 <div className="mb-2 font-mono text-[10px] font-semibold tracking-[0.18em] text-[#A6A094] uppercase">
                   Mounted Equipment ({activeUpgrades.length})
                 </div>
@@ -209,11 +246,27 @@ export function PauseModal({
               className="inline-flex h-10 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#0D0F13] px-4 font-mono text-xs font-semibold tracking-wider text-[#A6A094] uppercase transition-colors hover:border-[#EDE8DC]/35 hover:text-[#EDE8DC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
             >
               <Home className="h-3.5 w-3.5" />
-              <span>Terminal</span>
+              <span>Main Menu</span>
             </button>
           </div>
         </div>
       </motion.div>
+
+      <AnimatePresence>
+        {showManual && (
+          <FieldManualModal
+            onClose={() => {
+              soundEngine.playUiClick();
+              setShowManual(false);
+            }}
+            onReplayTutorial={() => {
+              soundEngine.playUiClick();
+              onReplayTutorial();
+              setShowManual(false);
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

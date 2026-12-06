@@ -1,41 +1,51 @@
-import { BookOpen, Play, SlidersHorizontal, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpen, Edit3, Play, SlidersHorizontal, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
-import type { PersonalBest, VisualSettings } from '../game/types';
+import { sanitizeCallsign } from '../game/storage/profile';
+import type { PersonalBest, PlayerProfile, VisualSettings } from '../game/types';
 import { formatDuration } from '../game/utils/format';
+import { FieldManualModal } from './FieldManualModal';
 import { SettingsPanel } from './SettingsPanel';
 
 interface MainMenuProps {
   best: PersonalBest;
+  profile: PlayerProfile;
   muted: boolean;
   volume: number;
   isFullscreen: boolean;
   visualSettings: VisualSettings;
   onPlay: () => void;
+  onSaveCallsign: (raw: string) => void;
+  onResetTutorial: () => void;
   onToggleMute: () => void;
   onVolumeChange: (nextVolume: number) => void;
   onToggleFullscreen: () => void;
   onUpdateVisualSettings: (next: VisualSettings) => void;
 }
 
-type ActiveSubModal = 'none' | 'settings' | 'howto';
+type ActiveSubModal = 'none' | 'settings' | 'howto' | 'callsign';
 
 export function MainMenu({
   best,
+  profile,
   muted,
   volume,
   isFullscreen,
   visualSettings,
   onPlay,
+  onSaveCallsign,
+  onResetTutorial,
   onToggleMute,
   onVolumeChange,
   onToggleFullscreen,
   onUpdateVisualSettings,
 }: MainMenuProps) {
   const [subModal, setSubModal] = useState<ActiveSubModal>('none');
+  const [launchAfterCallsign, setLaunchAfterCallsign] = useState(false);
+  const [callsignDraft, setCallsignDraft] = useState(profile.callsign);
   const [reactorReady, setReactorReady] = useState(false);
-  const hasRecord = best.bestTimeSeconds > 0 || best.bestKills > 0;
+  const hasRecord = best.bestTimeSeconds > 0 || best.bestKills > 0 || best.bestScore > 0;
 
   // Cinematic reactor activation beat on menu mount
   useEffect(() => {
@@ -44,24 +54,68 @@ export function MainMenu({
   }, []);
 
   useEffect(() => {
-    if (subModal === 'none') return;
+    setCallsignDraft(profile.callsign);
+  }, [profile.callsign]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.repeat) return;
+      if (subModal !== 'none') {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          soundEngine.playUiClick();
+          setLaunchAfterCallsign(false);
+          setSubModal('none');
+        }
+        return;
+      }
+      if (event.key === 'Enter') {
         event.preventDefault();
-        event.stopPropagation();
-        soundEngine.playUiClick();
-        setSubModal('none');
+        if (!profile.callsignConfigured) {
+          setLaunchAfterCallsign(true);
+          openModal('callsign');
+        } else {
+          onPlay();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [subModal]);
+  }, [subModal, profile.callsignConfigured, onPlay]);
 
   const openModal = (target: ActiveSubModal) => {
     soundEngine.unlock();
     soundEngine.playUiClick();
+    if (target === 'callsign') {
+      setCallsignDraft(profile.callsignConfigured ? profile.callsign : '');
+    }
     setSubModal(target);
   };
+
+  const handleInitiateClick = () => {
+    if (!profile.callsignConfigured) {
+      setLaunchAfterCallsign(true);
+      openModal('callsign');
+      return;
+    }
+    onPlay();
+  };
+
+  const handleSubmitCallsign = (event: React.FormEvent) => {
+    event.preventDefault();
+    soundEngine.unlock();
+    soundEngine.playUiClick();
+    onSaveCallsign(callsignDraft);
+    const shouldLaunch = launchAfterCallsign;
+    setLaunchAfterCallsign(false);
+    setSubModal('none');
+    if (shouldLaunch) {
+      onPlay();
+    }
+  };
+
+  const previewCallsign = sanitizeCallsign(callsignDraft);
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-radial from-[#0D0F13]/40 via-[#0D0F13]/78 to-[#07080B]/96 p-5 sm:p-8 lg:p-10">
@@ -69,8 +123,8 @@ export function MainMenu({
       <div className="irn-blueprint-grid pointer-events-none fixed inset-0 opacity-70" />
       <div className="irn-film-grain pointer-events-none fixed inset-0 opacity-60" />
 
-      {/* Top Facility Telemetry Header */}
-      <header className="relative z-10 flex items-center justify-between gap-4">
+      {/* Top Facility Telemetry & Operator Callsign Header */}
+      <header className="relative z-10 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-3 rounded border border-[#2B323F] bg-[#12151B]/90 px-3.5 py-1.5 backdrop-blur-md">
           <span
             className={`h-2 w-2 rounded-full transition-colors duration-700 ${
@@ -84,19 +138,38 @@ export function MainMenu({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleMute}
-          aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-          className="inline-flex h-10 items-center gap-2 rounded border border-[#2B323F] bg-[#12151B]/90 px-3.5 font-mono text-xs font-medium text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#EDE8DC]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
-        >
-          {muted ? (
-            <VolumeX className="h-4 w-4 text-[#A6A094]" />
-          ) : (
-            <Volume2 className="h-4 w-4 text-[#72B9B8]" />
-          )}
-          <span className="whitespace-nowrap">{muted ? 'AUDIO OFF' : 'AUDIO ON'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setLaunchAfterCallsign(false);
+              openModal('callsign');
+            }}
+            title="Edit Operator Callsign"
+            className="inline-flex h-10 items-center gap-2 rounded border border-[#2B323F] bg-[#12151B]/90 px-3.5 font-mono text-xs font-medium text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#D98A2B]/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
+          >
+            <UserCheck className="h-3.5 w-3.5 text-[#D98A2B]" />
+            <span className="text-[#A6A094]">OP:</span>
+            <span className="font-semibold text-[#EDE8DC]">{profile.callsign}</span>
+            <Edit3 className="h-3 w-3 text-[#A6A094]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            className="inline-flex h-10 items-center gap-2 rounded border border-[#2B323F] bg-[#12151B]/90 px-3.5 font-mono text-xs font-medium text-[#EDE8DC] backdrop-blur-md transition-colors hover:border-[#EDE8DC]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
+          >
+            {muted ? (
+              <VolumeX className="h-4 w-4 text-[#A6A094]" />
+            ) : (
+              <Volume2 className="h-4 w-4 text-[#72B9B8]" />
+            )}
+            <span className="hidden whitespace-nowrap sm:inline">
+              {muted ? 'AUDIO OFF' : 'AUDIO ON'}
+            </span>
+          </button>
+        </div>
       </header>
 
       {/* Main Architectural Split Layout */}
@@ -139,7 +212,8 @@ export function MainMenu({
                 Automated Defence Protocol
               </div>
               <div className="font-mono text-[11px] tracking-[0.16em] text-[#A6A094]">
-                UNIT MARK-IV // REACTOR CONTAINMENT
+                MODE: {visualSettings.combatMode === 'manual' ? 'MANUAL FIRE' : 'AUTO-FIRE'} //{' '}
+                {profile.callsign}
               </div>
             </div>
           </div>
@@ -159,15 +233,15 @@ export function MainMenu({
           </div>
 
           <p className="mt-4 max-w-lg text-sm leading-relaxed text-[#A6A094] sm:text-base">
-            Hold the sub-level reactor deck against encroaching autonomous machines. Recover
-            shattered violet containment shards to retrofit your chassis and ordnance in the field.
+            Hold the sub-level reactor deck against escalating autonomous machines. Aim manually or
+            engage auto-targeting, collect violet containment shards, and survive wave surges.
           </p>
 
           {/* Primary & Secondary Action Hierarchy */}
-          <div className="mt-8 flex w-full max-w-md flex-col gap-3">
+          <div className="mt-7 flex w-full max-w-md flex-col gap-3">
             <button
               type="button"
-              onClick={onPlay}
+              onClick={handleInitiateClick}
               className="group relative flex h-14 w-full items-center justify-between overflow-hidden rounded border border-[#E5AA56]/60 bg-linear-to-r from-[#D98A2B] to-[#B86E1D] px-6 font-display text-xl font-bold tracking-[0.08em] text-[#0D0F13] uppercase shadow-[0_10px_32px_-8px_rgba(217,138,43,0.45)] transition-all duration-150 hover:from-[#E5AA56] hover:to-[#D98A2B] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EDE8DC]"
             >
               <span className="flex items-center gap-3">
@@ -186,7 +260,7 @@ export function MainMenu({
                 className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#72B9B8]"
               >
                 <BookOpen className="h-4 w-4 text-[#72B9B8]" />
-                <span>Field Manual</span>
+                <span>How to Play</span>
               </button>
 
               <button
@@ -195,38 +269,47 @@ export function MainMenu({
                 className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#D98A2B]/65 hover:bg-[#1A1F28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
               >
                 <SlidersHorizontal className="h-4 w-4 text-[#E5AA56]" />
-                <span>System Config</span>
+                <span>Settings</span>
               </button>
             </div>
           </div>
 
           {/* Service Record Telemetry Strip */}
           {hasRecord && (
-            <div className="mt-7 grid w-full max-w-md grid-cols-3 gap-2.5">
-              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2.5">
+            <div className="mt-6 grid w-full max-w-md grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2">
                 <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-                  Longest Hold
+                  Best Score
                 </div>
-                <div className="mt-1 font-mono text-lg font-semibold text-[#EDE8DC] tabular-nums">
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#E5AA56] tabular-nums">
+                  {best.bestScore.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2">
+                <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
+                  Best Hold
+                </div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#EDE8DC] tabular-nums">
                   {formatDuration(best.bestTimeSeconds)}
                 </div>
               </div>
 
-              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2.5">
+              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2">
                 <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-                  Neutralized
+                  Defeated
                 </div>
-                <div className="mt-1 font-mono text-lg font-semibold text-[#EDE8DC] tabular-nums">
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#EDE8DC] tabular-nums">
                   {best.bestKills}
                 </div>
               </div>
 
-              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2.5">
+              <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2">
                 <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-                  Peak Core
+                  Peak Lvl
                 </div>
-                <div className="mt-1 font-mono text-lg font-semibold text-[#AD8AE4] tabular-nums">
-                  LVL {best.bestLevel}
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#AD8AE4] tabular-nums">
+                  {best.bestLevel}
                 </div>
               </div>
             </div>
@@ -242,7 +325,6 @@ export function MainMenu({
           className="hidden items-center justify-center lg:col-span-5 lg:flex"
         >
           <div className="irn-plate relative flex h-[370px] w-[370px] items-center justify-center overflow-hidden rounded-lg border border-[#2B323F]">
-            {/* Corner Index Ticks */}
             <div className="irn-hazard-stripe absolute inset-x-0 top-0 h-2 border-b border-[#2B323F]" />
             <div className="absolute top-4 left-4 font-mono text-[10px] tracking-widest text-[#A6A094]">
               RX-09 // TURBINE
@@ -251,20 +333,10 @@ export function MainMenu({
               {reactorReady ? 'ARMED' : 'BOOT'}
             </div>
 
-            {/* Ambient Reactor Pool Glow */}
             <div className="animate-reactor-pulse absolute h-52 w-52 rounded-full bg-radial from-[#4D9A9B]/22 via-[#D98A2B]/10 to-transparent blur-xl" />
 
-            {/* Multi-Ring Mechanical Reactor SVG */}
             <svg width="290" height="290" viewBox="0 0 290 290" className="relative">
-              {/* Outer static stator frame */}
-              <circle
-                cx="145"
-                cy="145"
-                r="128"
-                fill="none"
-                stroke="#2B323F"
-                strokeWidth="1.5"
-              />
+              <circle cx="145" cy="145" r="128" fill="none" stroke="#2B323F" strokeWidth="1.5" />
               <circle
                 cx="145"
                 cy="145"
@@ -276,26 +348,21 @@ export function MainMenu({
                 strokeDasharray="12 8"
               />
 
-              {/* Rotating outer turbine ring */}
               <g className="origin-center animate-turbine-cw" style={{ transformOrigin: '145px 145px' }}>
-                {Array.from({ length: 12 }).map((_, idx) => {
-                  const angle = idx * 30;
-                  return (
-                    <rect
-                      key={idx}
-                      x="143"
-                      y="32"
-                      width="4"
-                      height="14"
-                      rx="1"
-                      fill={idx % 3 === 0 ? '#D98A2B' : '#37404D'}
-                      transform={`rotate(${angle} 145 145)`}
-                    />
-                  );
-                })}
+                {Array.from({ length: 12 }).map((_, idx) => (
+                  <rect
+                    key={idx}
+                    x="143"
+                    y="32"
+                    width="4"
+                    height="14"
+                    rx="1"
+                    fill={idx % 3 === 0 ? '#D98A2B' : '#37404D'}
+                    transform={`rotate(${idx * 30} 145 145)`}
+                  />
+                ))}
               </g>
 
-              {/* Counter-rotating inner containment ring */}
               <g className="origin-center animate-turbine-ccw" style={{ transformOrigin: '145px 145px' }}>
                 <circle
                   cx="145"
@@ -307,37 +374,26 @@ export function MainMenu({
                   strokeWidth="2"
                   strokeDasharray="34 18 10 18"
                 />
-                {Array.from({ length: 6 }).map((_, idx) => {
-                  const angle = idx * 60;
-                  return (
-                    <polygon
-                      key={idx}
-                      points="145,86 151,116 141,116"
-                      fill="#232A35"
-                      stroke="#4D9A9B"
-                      strokeOpacity="0.55"
-                      strokeWidth="1"
-                      transform={`rotate(${angle} 145 145)`}
-                    />
-                  );
-                })}
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <polygon
+                    key={idx}
+                    points="145,86 151,116 141,116"
+                    fill="#232A35"
+                    stroke="#4D9A9B"
+                    strokeOpacity="0.55"
+                    strokeWidth="1"
+                    transform={`rotate(${idx * 60} 145 145)`}
+                  />
+                ))}
               </g>
 
-              {/* Central Armoured Defence Unit Core */}
               <polygon
                 points="145,109 170,120 181,145 170,170 145,181 120,170 109,145 120,120"
                 fill="#181D25"
                 stroke="#72B9B8"
                 strokeWidth="2"
               />
-              <circle
-                cx="145"
-                cy="145"
-                r="16"
-                fill="#0D0F13"
-                stroke="#D98A2B"
-                strokeWidth="1.6"
-              />
+              <circle cx="145" cy="145" r="16" fill="#0D0F13" stroke="#D98A2B" strokeWidth="1.6" />
               <circle
                 cx="145"
                 cy="145"
@@ -347,7 +403,6 @@ export function MainMenu({
               />
             </svg>
 
-            {/* Bottom Diagnostic Telemetry */}
             <div className="absolute inset-x-4 bottom-3 flex items-center justify-between border-t border-[#2B323F] pt-2 font-mono text-[10px] tracking-wider text-[#A6A094]">
               <span>ORDNANCE: TWIN-RAIL</span>
               <span className="text-[#D98A2B]">THREAT: IMMINENT</span>
@@ -363,17 +418,19 @@ export function MainMenu({
             <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#EDE8DC]">
               WASD / Arrows
             </kbd>
-            <span>Drive Chassis</span>
+            <span>Move</span>
           </span>
           <span className="inline-flex items-center gap-2">
-            <span className="font-mono text-[11px] font-semibold text-[#72B9B8]">AUTO-TURRET</span>
-            <span>Locks Nearest Hostile</span>
+            <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#72B9B8]">
+              Mouse + LMB / Space
+            </kbd>
+            <span>Manual Fire (or Auto-Fire in Settings)</span>
           </span>
           <span className="inline-flex items-center gap-2">
             <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#EDE8DC]">
               Esc / P
             </kbd>
-            <span>Standby / Pause</span>
+            <span>Pause</span>
           </span>
         </div>
 
@@ -382,8 +439,102 @@ export function MainMenu({
         </span>
       </footer>
 
-      {/* Field Manual & System Config Modals */}
+      {/* Callsign, Settings & How to Play Modals */}
       <AnimatePresence>
+        {subModal === 'callsign' && (
+          <motion.div
+            key="callsign-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => {
+              setLaunchAfterCallsign(false);
+              setSubModal('none');
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06070A]/86 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={handleSubmitCallsign}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="callsign-modal-title"
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="irn-plate relative w-full max-w-md rounded-lg border border-[#2B323F] p-6"
+            >
+              <div className="irn-hazard-stripe absolute inset-x-0 top-0 h-1.5 border-b border-[#2B323F]" />
+
+              <div className="mt-1 flex items-start justify-between gap-4">
+                <div>
+                  <div className="font-mono text-[10px] font-semibold tracking-[0.2em] text-[#D98A2B] uppercase">
+                    Operator Registration
+                  </div>
+                  <h2
+                    id="callsign-modal-title"
+                    className="mt-0.5 font-display text-3xl font-bold tracking-wide text-[#EDE8DC] uppercase"
+                  >
+                    Enter Callsign
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchAfterCallsign(false);
+                    openModal('none');
+                  }}
+                  aria-label="Close callsign dialog"
+                  className="flex h-9 w-9 items-center justify-center rounded border border-[#2B323F] bg-[#0D0F13] text-[#A6A094] transition-colors hover:border-[#EDE8DC]/40 hover:text-[#EDE8DC]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p className="mt-3 text-xs leading-relaxed text-[#A6A094]">
+                Set your local defence unit callsign for HUD telemetry and mission debrief records.
+                Leave blank to deploy as <strong className="font-mono text-[#EDE8DC]">RECRUIT</strong>.
+              </p>
+
+              <div className="mt-4">
+                <label
+                  htmlFor="callsign-input"
+                  className="mb-1.5 block font-mono text-[10px] font-semibold tracking-wider text-[#A6A094] uppercase"
+                >
+                  Operator Callsign (Max 14 chars)
+                </label>
+                <input
+                  id="callsign-input"
+                  type="text"
+                  autoFocus
+                  maxLength={14}
+                  value={callsignDraft}
+                  onChange={(e) => setCallsignDraft(e.target.value)}
+                  placeholder="RECRUIT"
+                  className="h-11 w-full rounded border border-[#2B323F] bg-[#0B0D11] px-3.5 font-mono text-sm font-semibold tracking-wider text-[#EDE8DC] uppercase placeholder:text-[#A6A094]/50 focus:border-[#D98A2B] focus:outline-none"
+                />
+                <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[#A6A094]">
+                  <span>Saved locally on this device</span>
+                  <span>
+                    Active ID: <strong className="text-[#72B9B8]">{previewCallsign}</strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-5 flex gap-2.5">
+                <button
+                  type="submit"
+                  className="inline-flex h-10 flex-1 items-center justify-center rounded border border-[#E5AA56]/60 bg-[#D98A2B] font-display text-base font-bold tracking-wider text-[#0D0F13] uppercase transition-colors hover:bg-[#E5AA56]"
+                >
+                  {launchAfterCallsign ? 'Confirm & Deploy' : 'Save Callsign'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+
         {subModal === 'settings' && (
           <motion.div
             key="settings-backdrop"
@@ -454,155 +605,15 @@ export function MainMenu({
         )}
 
         {subModal === 'howto' && (
-          <motion.div
-            key="howto-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={() => setSubModal('none')}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06070A]/84 p-4 backdrop-blur-sm"
-          >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="howto-modal-title"
-              initial={{ opacity: 0, scale: 0.97, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 8 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
-              onClick={(e) => e.stopPropagation()}
-              className="irn-plate relative max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg border border-[#2B323F] p-6"
-            >
-              <div className="irn-hazard-stripe absolute inset-x-0 top-0 h-1.5 border-b border-[#2B323F]" />
-
-              <div className="mt-1 flex items-start justify-between gap-4">
-                <div>
-                  <div className="font-mono text-[10px] font-semibold tracking-[0.2em] text-[#72B9B8] uppercase">
-                    Operations Briefing
-                  </div>
-                  <h2
-                    id="howto-modal-title"
-                    className="mt-0.5 font-display text-3xl font-bold tracking-wide text-[#EDE8DC] uppercase"
-                  >
-                    Field Manual
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openModal('none')}
-                  aria-label="Close field manual"
-                  className="flex h-9 w-9 items-center justify-center rounded border border-[#2B323F] bg-[#0D0F13] text-[#A6A094] transition-colors hover:border-[#EDE8DC]/40 hover:text-[#EDE8DC]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="mt-5 space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
-                    <div className="font-mono text-[11px] font-semibold tracking-wider text-[#72B9B8] uppercase">
-                      01 // Mobility & Kiting
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                      Steer your armoured chassis with{' '}
-                      <strong className="font-mono text-[#EDE8DC]">WASD</strong> or{' '}
-                      <strong className="font-mono text-[#EDE8DC]">Arrow Keys</strong>. Keep clear
-                      of surrounding machinery and use the central reactor deck to kite swarms.
-                    </p>
-                  </div>
-
-                  <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
-                    <div className="font-mono text-[11px] font-semibold tracking-wider text-[#72B9B8] uppercase">
-                      02 // Twin-Rail Auto-Fire
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                      Fire-control automatically tracks the closest hostile machine within range and
-                      discharges tungsten-teal kinetic lances.
-                    </p>
-                  </div>
-
-                  <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
-                    <div className="font-mono text-[11px] font-semibold tracking-wider text-[#AD8AE4] uppercase">
-                      03 // Reactor Shards
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                      Destroyed machines drop violet containment shards. Collect them to charge your
-                      core and install hardware modules via{' '}
-                      <strong className="font-mono text-[#EDE8DC]">1 / 2 / 3</strong>.
-                    </p>
-                  </div>
-
-                  <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
-                    <div className="font-mono text-[11px] font-semibold tracking-wider text-[#E5AA56] uppercase">
-                      04 // Escalating Waves
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                      Every 30 seconds hostile wave density intensifies. Watch for amber proximity
-                      anticipation rings before close-range impacts.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Hostile Classification with Original Mechanical SVGs */}
-                <div className="rounded border border-[#2B323F] bg-[#101319] p-4">
-                  <div className="mb-3 font-mono text-[10px] font-semibold tracking-[0.18em] text-[#D98A2B] uppercase">
-                    Hostile Machine Silhouettes
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="flex items-center gap-3 rounded border border-[#2B323F]/80 bg-[#0B0D11] p-2.5">
-                      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-                        <polygon points="18,6 28,11 23,14 18,11" fill="#252B36" stroke="#C24B45" strokeWidth="1.2" />
-                        <polygon points="18,26 28,21 23,18 18,21" fill="#252B36" stroke="#C24B45" strokeWidth="1.2" />
-                        <polygon points="22,16 16,7 6,10 4,16 6,22 16,25" fill="#232934" stroke="#737D8F" strokeWidth="1.3" />
-                        <rect x="16" y="13" width="3" height="6" fill="#D98A2B" />
-                      </svg>
-                      <div>
-                        <div className="text-xs font-semibold text-[#EDE8DC]">Stalker</div>
-                        <div className="text-[11px] text-[#A6A094]">Pursuit unit</div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded border border-[#2B323F]/80 bg-[#0B0D11] p-2.5">
-                      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-                        <polygon
-                          points="27,16 17,6 6,9 11,14 5,16 11,18 6,23 17,26"
-                          fill="#202630"
-                          stroke="#D96B52"
-                          strokeWidth="1.4"
-                        />
-                        <circle cx="17" cy="16" r="2.3" fill="#F0BE74" />
-                      </svg>
-                      <div>
-                        <div className="text-xs font-semibold text-[#EDE8DC]">Rusher</div>
-                        <div className="text-[11px] text-[#A6A094]">Fast attack drone</div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 rounded border border-[#2B323F]/80 bg-[#0B0D11] p-2.5">
-                      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-                        <rect x="6" y="6" width="18" height="20" rx="3" fill="#242B36" stroke="#7B8698" strokeWidth="1.5" />
-                        <polygon points="21,6 28,11 28,21 21,26" fill="#2B323E" stroke="#C24B45" strokeWidth="1.5" />
-                        <circle cx="15" cy="16" r="4.5" fill="#D98A2B" />
-                      </svg>
-                      <div>
-                        <div className="text-xs font-semibold text-[#EDE8DC]">Brute</div>
-                        <div className="text-[11px] text-[#A6A094]">Heavy assault</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => openModal('none')}
-                className="mt-5 inline-flex h-10 w-full items-center justify-center rounded border border-[#4D9A9B]/60 bg-[#4D9A9B] font-display text-base font-bold tracking-wider text-[#0D0F13] uppercase transition-colors hover:bg-[#72B9B8]"
-              >
-                Return to Terminal
-              </button>
-            </motion.div>
-          </motion.div>
+          <FieldManualModal
+            key="howto-modal"
+            onClose={() => openModal('none')}
+            onReplayTutorial={() => {
+              soundEngine.playUiClick();
+              onResetTutorial();
+              setSubModal('none');
+            }}
+          />
         )}
       </AnimatePresence>
     </div>

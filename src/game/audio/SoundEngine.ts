@@ -1,14 +1,22 @@
 import { AUDIO_MUTE_STORAGE_KEY } from '../config/constants';
 
 const AUDIO_VOLUME_STORAGE_KEY = 'last_stand_audio_volume_v1';
+const AUDIO_MUSIC_STORAGE_KEY = 'last_stand_audio_music_v1';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted: boolean = false;
+  private musicEnabled: boolean = true;
   private volume: number = 0.85;
   private lastShootTime = 0;
   private lastXpTime = 0;
   private lastHitTime = 0;
+
+  // Procedural ambient industrial reactor drone nodes
+  private droneGain: GainNode | null = null;
+  private droneOscA: OscillatorNode | null = null;
+  private droneOscB: OscillatorNode | null = null;
+  private droneActive = false;
 
   constructor() {
     try {
@@ -21,13 +29,18 @@ class SoundEngine {
           this.volume = Math.max(0, Math.min(1, parsed));
         }
       }
+      const savedMusic = localStorage.getItem(AUDIO_MUSIC_STORAGE_KEY);
+      if (savedMusic !== null) {
+        this.musicEnabled = savedMusic === 'true';
+      }
     } catch {
       this.muted = false;
+      this.musicEnabled = true;
     }
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+  private ensureContext(ignoreMute = false): AudioContext | null {
+    if (!ignoreMute && this.muted) return null;
     if (typeof window === 'undefined') return null;
 
     if (!this.ctx) {
@@ -55,6 +68,7 @@ class SoundEngine {
     } catch {
       // Ignore storage errors in restricted environments
     }
+    this.syncAmbientDrone();
   }
 
   toggleMuted(): boolean {
@@ -63,6 +77,20 @@ class SoundEngine {
       this.playUiClick();
     }
     return this.muted;
+  }
+
+  isMusicEnabled(): boolean {
+    return this.musicEnabled;
+  }
+
+  setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    try {
+      localStorage.setItem(AUDIO_MUSIC_STORAGE_KEY, String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+    this.syncAmbientDrone();
   }
 
   getVolume(): number {
@@ -76,14 +104,74 @@ class SoundEngine {
     } catch {
       // Ignore storage errors
     }
+    this.syncAmbientDrone();
   }
 
   private scaleGain(base: number): number {
     return Math.max(0.0001, base * this.volume);
   }
 
+  /** Starts or updates the subtle low-frequency industrial reactor hum during active play. */
+  setAmbientActive(active: boolean): void {
+    this.droneActive = active;
+    this.syncAmbientDrone();
+  }
+
+  private syncAmbientDrone(): void {
+    const shouldPlay = this.droneActive && this.musicEnabled && !this.muted && this.volume > 0;
+    if (!shouldPlay) {
+      if (this.droneGain && this.ctx) {
+        try {
+          this.droneGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.15);
+        } catch {
+          // Ignore audio state errors
+        }
+      }
+      return;
+    }
+
+    const ctx = this.ensureContext(true);
+    if (!ctx) return;
+
+    if (!this.droneGain || !this.droneOscA || !this.droneOscB) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 115;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+
+      const oscA = ctx.createOscillator();
+      oscA.type = 'sawtooth';
+      oscA.frequency.value = 46;
+
+      const oscB = ctx.createOscillator();
+      oscB.type = 'triangle';
+      oscB.frequency.value = 69.2;
+
+      oscA.connect(filter);
+      oscB.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      oscA.start();
+      oscB.start();
+
+      this.droneGain = gain;
+      this.droneOscA = oscA;
+      this.droneOscB = oscB;
+    }
+
+    try {
+      this.droneGain.gain.setTargetAtTime(this.scaleGain(0.024), ctx.currentTime, 0.25);
+    } catch {
+      // Ignore audio state errors
+    }
+  }
+
   unlock(): void {
     this.ensureContext();
+    this.syncAmbientDrone();
   }
 
   playShoot(): void {
@@ -191,6 +279,30 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.23);
+  }
+
+  playWaveAlert(elite = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = elite ? [220, 293.66, 220] : [261.63, 329.63];
+
+    notes.forEach((freq, index) => {
+      const start = now + index * 0.11;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = elite ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(this.scaleGain(elite ? 0.06 : 0.045), start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.19);
+    });
   }
 
   playLevelUp(): void {

@@ -1,9 +1,17 @@
-import type { HudSnapshot, RunSummary, UpgradeChoice, UpgradeId, VisualSettings } from '../types';
+import type {
+  HudAnnouncement,
+  HudSnapshot,
+  RunSummary,
+  UpgradeChoice,
+  UpgradeId,
+  VisualSettings,
+} from '../types';
 
 export interface GameEventMap {
   // Game -> UI
   'game:ready': void;
   'game:hud': HudSnapshot;
+  'game:announcement': HudAnnouncement;
   'game:level-up': {
     level: number;
     choices: UpgradeChoice[];
@@ -21,6 +29,9 @@ export interface GameEventMap {
   'cmd:menu': void;
   'cmd:select-upgrade': UpgradeId;
   'cmd:settings': VisualSettings;
+  'cmd:callsign': string;
+  'cmd:touch-move': { x: number; y: number };
+  'cmd:touch-fire': { active: boolean; angle?: number };
 }
 
 type EventKey = keyof GameEventMap;

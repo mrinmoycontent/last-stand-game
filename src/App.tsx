@@ -10,46 +10,59 @@ import { getXpRequiredForLevel, INITIAL_PLAYER_STATS } from './game/config/const
 import { createLastStandGame } from './game/createGame';
 import { gameEvents } from './game/events/gameEvents';
 import { loadPersonalBest } from './game/storage/bestRecord';
+import { loadPlayerProfile, savePlayerCallsign, saveTutorialDismissed } from './game/storage/profile';
 import { loadVisualSettings, saveVisualSettings } from './game/storage/settings';
 import type {
   GameScreen,
+  HudAnnouncement,
   HudSnapshot,
   PersonalBest,
+  PlayerProfile,
   RunSummary,
   UpgradeChoice,
   UpgradeId,
   VisualSettings,
 } from './game/types';
 
-const INITIAL_HUD: HudSnapshot = {
-  hp: INITIAL_PLAYER_STATS.hp,
-  maxHp: INITIAL_PLAYER_STATS.maxHp,
-  xp: 0,
-  xpToNext: getXpRequiredForLevel(1),
-  level: 1,
-  elapsedSeconds: 0,
-  kills: 0,
-  wave: 1,
-  upgrades: {},
-};
+function createInitialHud(combatMode: VisualSettings['combatMode']): HudSnapshot {
+  return {
+    hp: INITIAL_PLAYER_STATS.hp,
+    maxHp: INITIAL_PLAYER_STATS.maxHp,
+    xp: 0,
+    xpToNext: getXpRequiredForLevel(1),
+    level: 1,
+    elapsedSeconds: 0,
+    kills: 0,
+    elitesDefeated: 0,
+    wave: 1,
+    combatMode,
+    fireCooldownRatio: 0,
+    hasMoved: false,
+    hasFired: false,
+    hasCollectedXp: false,
+    upgrades: {},
+  };
+}
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const gameRef = useRef<Phaser.Game | null>(null);
   const engineReadyRef = useRef(false);
   const pendingStartRef = useRef(false);
+
+  const [visualSettings, setVisualSettings] = useState<VisualSettings>(() => loadVisualSettings());
+  const [profile, setProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
   const [screen, setScreen] = useState<GameScreen>('MENU');
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [hud, setHud] = useState<HudSnapshot>(() => createInitialHud(loadVisualSettings().combatMode));
+  const [announcement, setAnnouncement] = useState<HudAnnouncement | null>(null);
   const [levelChoices, setLevelChoices] = useState<UpgradeChoice[]>([]);
   const [levelUpNumber, setLevelUpNumber] = useState<number>(2);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [best, setBest] = useState<PersonalBest>(() => loadPersonalBest());
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [volume, setVolume] = useState<number>(() => soundEngine.getVolume());
-  const [visualSettings, setVisualSettings] = useState<VisualSettings>(() => loadVisualSettings());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
 
-  // Sync fullscreen state with browser / Tauri window
   useEffect(() => {
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -57,6 +70,15 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
+
+  // Auto-clear wave/elite toast announcements cleanly
+  useEffect(() => {
+    if (!announcement) return;
+    const timer = window.setTimeout(() => {
+      setAnnouncement(null);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [announcement]);
 
   // Mount Phaser 3 engine once and subscribe to typed EventBus before boot
   useEffect(() => {
@@ -70,18 +92,23 @@ export default function App() {
         engineReadyRef.current = true;
         if (pendingStartRef.current) {
           pendingStartRef.current = false;
-          setHud(INITIAL_HUD);
+          setHud(createInitialHud(loadVisualSettings().combatMode));
           setRunSummary(null);
+          setAnnouncement(null);
           setScreen('PLAYING');
           gameEvents.emit('cmd:start');
         }
       }),
       gameEvents.on('game:menu', () => {
         setScreen('MENU');
+        setAnnouncement(null);
         setBest(loadPersonalBest());
       }),
       gameEvents.on('game:hud', (snapshot) => {
         setHud(snapshot);
+      }),
+      gameEvents.on('game:announcement', (nextAnnouncement) => {
+        setAnnouncement(nextAnnouncement);
       }),
       gameEvents.on('game:paused', (snapshot) => {
         setHud(snapshot);
@@ -97,6 +124,7 @@ export default function App() {
       }),
       gameEvents.on('game:over', (summary) => {
         setRunSummary(summary);
+        setAnnouncement(null);
         setBest(loadPersonalBest());
         setScreen('GAME_OVER');
       }),
@@ -105,7 +133,27 @@ export default function App() {
     const game = createLastStandGame(container);
     gameRef.current = game;
 
+    const syncScale = () => {
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(320, Math.floor(rect.width || window.innerWidth));
+      const h = Math.max(240, Math.floor(rect.height || window.innerHeight));
+      if (gameRef.current && (gameRef.current.scale.width !== w || gameRef.current.scale.height !== h)) {
+        gameRef.current.scale.resize(w, h);
+      }
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            syncScale();
+          })
+        : null;
+    resizeObserver?.observe(container);
+    window.addEventListener('resize', syncScale);
+
     return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncScale);
       engineReadyRef.current = false;
       pendingStartRef.current = false;
       for (const unsub of unsubs) {
@@ -123,11 +171,12 @@ export default function App() {
       pendingStartRef.current = true;
       return;
     }
-    setHud(INITIAL_HUD);
+    setHud(createInitialHud(visualSettings.combatMode));
     setRunSummary(null);
+    setAnnouncement(null);
     setScreen('PLAYING');
     gameEvents.emit('cmd:start');
-  }, []);
+  }, [visualSettings.combatMode]);
 
   const handlePause = useCallback(() => {
     gameEvents.emit('cmd:pause');
@@ -138,11 +187,12 @@ export default function App() {
   }, []);
 
   const handleRestart = useCallback(() => {
-    setHud(INITIAL_HUD);
+    setHud(createInitialHud(visualSettings.combatMode));
     setRunSummary(null);
+    setAnnouncement(null);
     setScreen('PLAYING');
     gameEvents.emit('cmd:restart');
-  }, []);
+  }, [visualSettings.combatMode]);
 
   const handleMainMenu = useCallback(() => {
     gameEvents.emit('cmd:menu');
@@ -174,10 +224,38 @@ export default function App() {
   const handleUpdateVisualSettings = useCallback((next: VisualSettings) => {
     setVisualSettings(next);
     saveVisualSettings(next);
+    soundEngine.setMusicEnabled(next.musicEnabled);
     gameEvents.emit('cmd:settings', next);
   }, []);
 
-  // Global keyboard shortcuts for crisp arcade flow
+  const handleToggleCombatMode = useCallback(() => {
+    soundEngine.playUiClick();
+    setVisualSettings((prev) => {
+      const next: VisualSettings = {
+        ...prev,
+        combatMode: prev.combatMode === 'manual' ? 'auto' : 'manual',
+      };
+      saveVisualSettings(next);
+      gameEvents.emit('cmd:settings', next);
+      return next;
+    });
+  }, []);
+
+  const handleSaveCallsign = useCallback((raw: string) => {
+    const updated = savePlayerCallsign(raw);
+    setProfile(updated);
+    gameEvents.emit('cmd:callsign', updated.callsign);
+  }, []);
+
+  const handleDismissTutorial = useCallback(() => {
+    setProfile(saveTutorialDismissed(true));
+  }, []);
+
+  const handleResetTutorial = useCallback(() => {
+    setProfile(saveTutorialDismissed(false));
+  }, []);
+
+  // Global keyboard shortcuts for crisp arcade flow (Menu Enter is handled by MainMenu so submodals don't misfire)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -208,12 +286,6 @@ export default function App() {
         return;
       }
 
-      if (screen === 'MENU' && event.key === 'Enter') {
-        event.preventDefault();
-        handleStart();
-        return;
-      }
-
       if (screen === 'GAME_OVER' && event.key === 'Enter') {
         event.preventDefault();
         handleRestart();
@@ -222,18 +294,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, levelChoices, handlePause, handleResume, handleSelectUpgrade, handleStart, handleRestart]);
+  }, [screen, levelChoices, handlePause, handleResume, handleSelectUpgrade, handleRestart]);
 
   return (
     <div
-      className={`relative h-screen w-screen overflow-hidden bg-[#0D0F13] ${
+      className={`fixed inset-0 overflow-hidden bg-[#0D0F13] ${
         visualSettings.reducedMotion ? 'reduced-motion' : ''
       }`}
     >
       {/* Responsive Full-Viewport Phaser 3 Game Canvas */}
       <div
         ref={containerRef}
-        className="h-full w-full"
+        className="absolute inset-0 h-full w-full overflow-hidden"
         aria-label="Last Stand game arena"
       />
 
@@ -247,9 +319,15 @@ export default function App() {
       {screen !== 'MENU' && (
         <HudOverlay
           hud={hud}
+          callsign={profile.callsign}
+          announcement={announcement}
+          showTutorial={screen === 'PLAYING' && !profile.tutorialDismissed}
+          touchControlsMode={visualSettings.touchControls}
           muted={muted}
           onPause={handlePause}
           onToggleMute={handleToggleMute}
+          onToggleCombatMode={handleToggleCombatMode}
+          onDismissTutorial={handleDismissTutorial}
         />
       )}
 
@@ -257,11 +335,14 @@ export default function App() {
       {screen === 'MENU' && (
         <MainMenu
           best={best}
+          profile={profile}
           muted={muted}
           volume={volume}
           isFullscreen={isFullscreen}
           visualSettings={visualSettings}
           onPlay={handleStart}
+          onSaveCallsign={handleSaveCallsign}
+          onResetTutorial={handleResetTutorial}
           onToggleMute={handleToggleMute}
           onVolumeChange={handleVolumeChange}
           onToggleFullscreen={handleToggleFullscreen}
@@ -282,6 +363,7 @@ export default function App() {
       {screen === 'PAUSED' && (
         <PauseModal
           hud={hud}
+          callsign={profile.callsign}
           muted={muted}
           volume={volume}
           isFullscreen={isFullscreen}
@@ -293,6 +375,7 @@ export default function App() {
           onVolumeChange={handleVolumeChange}
           onToggleFullscreen={handleToggleFullscreen}
           onUpdateVisualSettings={handleUpdateVisualSettings}
+          onReplayTutorial={handleResetTutorial}
         />
       )}
 
