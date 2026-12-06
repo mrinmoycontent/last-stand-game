@@ -11,6 +11,7 @@ import {
 import { applyUpgradeToStats, rollUpgradeChoices } from '../config/upgrades';
 import { gameEvents } from '../events/gameEvents';
 import { updatePersonalBest } from '../storage/bestRecord';
+import { loadVisualSettings } from '../storage/settings';
 import type {
   EnemyArchetypeConfig,
   EnemyKind,
@@ -18,6 +19,7 @@ import type {
   HudSnapshot,
   PlayerStats,
   UpgradeId,
+  VisualSettings,
 } from '../types';
 
 interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
@@ -31,6 +33,8 @@ interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   hitFlashUntil: number;
   knockbackVx: number;
   knockbackVy: number;
+  spawnAnimUntil: number;
+  hitScaleBoost: number;
 }
 
 interface ProjectileEntity extends Phaser.Physics.Arcade.Sprite {
@@ -38,6 +42,7 @@ interface ProjectileEntity extends Phaser.Physics.Arcade.Sprite {
   pierceLeft: number;
   bornAt: number;
   lifeMs: number;
+  lastTrailAt: number;
   hitEnemies: Set<EnemyEntity>;
 }
 
@@ -47,6 +52,7 @@ interface XpOrbEntity extends Phaser.Physics.Arcade.Sprite {
   magnetized: boolean;
   magnetSpeed: number;
   spawnTime: number;
+  lastTrailAt: number;
 }
 
 interface AmbientDrifter {
@@ -61,13 +67,18 @@ export class GameScene extends Phaser.Scene {
 
   // World visuals
   private arenaFloor!: Phaser.GameObjects.TileSprite;
+  private reactorTurbine!: Phaser.GameObjects.Image;
+  private reactorRing!: Phaser.GameObjects.Image;
   private arenaBorderGraphics!: Phaser.GameObjects.Graphics;
+  private warningBeacons: Phaser.GameObjects.Image[] = [];
   private worldHudGraphics!: Phaser.GameObjects.Graphics;
   private ambientDrifters: AmbientDrifter[] = [];
 
   // Entities & groups
   private player!: Phaser.Physics.Arcade.Sprite;
+  private playerReactorCore!: Phaser.GameObjects.Image;
   private playerTurret!: Phaser.GameObjects.Image;
+  private playerPoolLight!: Phaser.GameObjects.Image;
   private targetReticle!: Phaser.GameObjects.Image;
   private enemies!: Phaser.Physics.Arcade.Group;
   private projectiles!: Phaser.Physics.Arcade.Group;
@@ -77,6 +88,8 @@ export class GameScene extends Phaser.Scene {
   // Particle emitters (Phaser 3.60+ unified emitter API)
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private glowEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private trailEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private smokeEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   // Input
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
@@ -102,6 +115,8 @@ export class GameScene extends Phaser.Scene {
   private hudEmitAccumulatorMs = 0;
   private menuCameraAngle = 0;
   private thrusterTrailTimerMs = 0;
+  private turretRecoilOffset = 0;
+  private visualSettings: VisualSettings = loadVisualSettings();
   private damageFlashOverlay!: Phaser.GameObjects.Rectangle;
 
   // Unsubscribe handlers
@@ -141,36 +156,90 @@ export class GameScene extends Phaser.Scene {
   }
 
   private createArenaEnvironment(): void {
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+
     this.arenaFloor = this.add
-      .tileSprite(ARENA.width / 2, ARENA.height / 2, ARENA.width, ARENA.height, 'arena-grid-tile')
+      .tileSprite(cx, cy, ARENA.width, ARENA.height, 'arena-grid-tile')
       .setDepth(0);
 
-    this.arenaBorderGraphics = this.add.graphics().setDepth(2);
+    // Sunken central mechanical reactor assembly
+    this.reactorTurbine = this.add
+      .image(cx, cy, 'arena-reactor-turbine')
+      .setDepth(1)
+      .setAlpha(0.75);
+
+    this.reactorRing = this.add
+      .image(cx, cy, 'arena-reactor-ring')
+      .setDepth(2)
+      .setAlpha(0.95);
+
+    this.arenaBorderGraphics = this.add.graphics().setDepth(3);
     const pad = ARENA.borderPadding;
     const innerW = ARENA.width - pad * 2;
     const innerH = ARENA.height - pad * 2;
 
-    // Subtle dark outer gutter outside playable perimeter
-    this.arenaBorderGraphics.fillStyle(0x0b0d10, 0.85);
+    // Dark recessed outer bulkhead outside playable perimeter
+    this.arenaBorderGraphics.fillStyle(0x07080b, 0.92);
     this.arenaBorderGraphics.fillRect(0, 0, ARENA.width, pad);
     this.arenaBorderGraphics.fillRect(0, ARENA.height - pad, ARENA.width, pad);
     this.arenaBorderGraphics.fillRect(0, pad, pad, innerH);
     this.arenaBorderGraphics.fillRect(ARENA.width - pad, pad, pad, innerH);
 
-    // Outer soft cyan glow border
-    this.arenaBorderGraphics.lineStyle(6, PALETTE.cyanMain, 0.14);
+    // Steel perimeter safety rail & subtle warm-amber warning border
+    this.arenaBorderGraphics.lineStyle(5, PALETTE.steelMid, 0.75);
     this.arenaBorderGraphics.strokeRect(pad, pad, innerW, innerH);
 
-    // Crisp inner cyan perimeter rail
-    this.arenaBorderGraphics.lineStyle(1.5, PALETTE.cyanMain, 0.55);
-    this.arenaBorderGraphics.strokeRect(pad, pad, innerW, innerH);
+    this.arenaBorderGraphics.lineStyle(1.5, PALETTE.amberMain, 0.45);
+    this.arenaBorderGraphics.strokeRect(pad + 2, pad + 2, innerW - 4, innerH - 4);
 
-    // Subtle center origin marker in the arena
-    const cx = ARENA.width / 2;
-    const cy = ARENA.height / 2;
-    this.arenaBorderGraphics.lineStyle(1, 0xffffff, 0.06);
-    this.arenaBorderGraphics.strokeCircle(cx, cy, 120);
-    this.arenaBorderGraphics.strokeCircle(cx, cy, 280);
+    // Concentric subtle facility sector rings
+    this.arenaBorderGraphics.lineStyle(1, PALETTE.ivoryMuted, 0.045);
+    this.arenaBorderGraphics.strokeCircle(cx, cy, 460);
+    this.arenaBorderGraphics.strokeCircle(cx, cy, 780);
+
+    // Tactical corner brackets & warning beacons along perimeter
+    const bracketLen = 54;
+    const inset = pad + 14;
+    this.arenaBorderGraphics.lineStyle(2, PALETTE.amberMain, 0.55);
+    this.arenaBorderGraphics.lineBetween(inset, inset, inset + bracketLen, inset);
+    this.arenaBorderGraphics.lineBetween(inset, inset, inset, inset + bracketLen);
+    this.arenaBorderGraphics.lineBetween(ARENA.width - inset - bracketLen, inset, ARENA.width - inset, inset);
+    this.arenaBorderGraphics.lineBetween(ARENA.width - inset, inset, ARENA.width - inset, inset + bracketLen);
+    this.arenaBorderGraphics.lineBetween(inset, ARENA.height - inset, inset + bracketLen, ARENA.height - inset);
+    this.arenaBorderGraphics.lineBetween(inset, ARENA.height - inset - bracketLen, inset, ARENA.height - inset);
+    this.arenaBorderGraphics.lineBetween(
+      ARENA.width - inset - bracketLen,
+      ARENA.height - inset,
+      ARENA.width - inset,
+      ARENA.height - inset,
+    );
+    this.arenaBorderGraphics.lineBetween(
+      ARENA.width - inset,
+      ARENA.height - inset - bracketLen,
+      ARENA.width - inset,
+      ARENA.height - inset,
+    );
+
+    const beaconPoints: Array<[number, number]> = [
+      [inset + 8, inset + 8],
+      [ARENA.width - inset - 8, inset + 8],
+      [inset + 8, ARENA.height - inset - 8],
+      [ARENA.width - inset - 8, ARENA.height - inset - 8],
+      [cx, inset],
+      [cx, ARENA.height - inset],
+      [inset, cy],
+      [ARENA.width - inset, cy],
+    ];
+    for (const [bx, by] of beaconPoints) {
+      const beacon = this.add
+        .image(bx, by, 'particle-glow')
+        .setDepth(4)
+        .setTint(PALETTE.amberMain)
+        .setScale(1.8)
+        .setAlpha(0.24);
+      this.warningBeacons.push(beacon);
+    }
 
     this.worldHudGraphics = this.add.graphics().setDepth(28);
   }
@@ -179,9 +248,9 @@ export class GameScene extends Phaser.Scene {
     this.sparkEmitter = this.add
       .particles(0, 0, 'particle-shard', {
         emitting: false,
-        lifespan: { min: 180, max: 380 },
-        speed: { min: 70, max: 230 },
-        scale: { start: 0.9, end: 0 },
+        lifespan: { min: 140, max: 320 },
+        speed: { min: 75, max: 210 },
+        scale: { start: 0.85, end: 0 },
         alpha: { start: 0.95, end: 0 },
         rotate: { min: 0, max: 360 },
         blendMode: 'ADD',
@@ -191,13 +260,34 @@ export class GameScene extends Phaser.Scene {
     this.glowEmitter = this.add
       .particles(0, 0, 'particle-glow', {
         emitting: false,
-        lifespan: { min: 160, max: 320 },
-        speed: { min: 20, max: 95 },
-        scale: { start: 1.0, end: 0.1 },
-        alpha: { start: 0.75, end: 0 },
+        lifespan: { min: 130, max: 260 },
+        speed: { min: 14, max: 70 },
+        scale: { start: 0.85, end: 0.06 },
+        alpha: { start: 0.55, end: 0 },
         blendMode: 'ADD',
       })
       .setDepth(15);
+
+    this.trailEmitter = this.add
+      .particles(0, 0, 'particle-glow', {
+        emitting: false,
+        lifespan: { min: 90, max: 145 },
+        speed: { min: 0, max: 10 },
+        scale: { start: 0.42, end: 0.04 },
+        alpha: { start: 0.36, end: 0 },
+        blendMode: 'ADD',
+      })
+      .setDepth(14);
+
+    this.smokeEmitter = this.add
+      .particles(0, 0, 'particle-smoke', {
+        emitting: false,
+        lifespan: { min: 240, max: 460 },
+        speed: { min: 12, max: 52 },
+        scale: { start: 0.65, end: 1.45 },
+        alpha: { start: 0.42, end: 0 },
+      })
+      .setDepth(13);
   }
 
   private createEntityGroups(): void {
@@ -218,6 +308,13 @@ export class GameScene extends Phaser.Scene {
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
 
+    this.playerPoolLight = this.add
+      .image(cx, cy, 'particle-glow')
+      .setDepth(5)
+      .setTint(PALETTE.cyanMain)
+      .setScale(8.5)
+      .setAlpha(0.11);
+
     this.player = this.physics.add.sprite(cx, cy, 'player-core').setDepth(20);
     this.player.setCollideWorldBounds(true);
 
@@ -228,13 +325,14 @@ export class GameScene extends Phaser.Scene {
       this.player.height / 2 - PLAYER_PHYSICS.radius,
     );
 
-    this.playerTurret = this.add.image(cx, cy, 'player-turret').setDepth(21);
+    this.playerReactorCore = this.add.image(cx, cy, 'player-reactor-core').setDepth(21);
+    this.playerTurret = this.add.image(cx, cy, 'player-turret').setDepth(22);
 
     this.targetReticle = this.add
       .image(cx, cy, 'target-reticle')
       .setDepth(19)
       .setVisible(false)
-      .setAlpha(0.85);
+      .setAlpha(0.88);
   }
 
   private createDamageOverlay(): void {
@@ -248,23 +346,27 @@ export class GameScene extends Phaser.Scene {
   private createAmbientBackdrop(): void {
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
-    const keys = ['enemy-stalker', 'xp-orb-small', 'xp-orb-large', 'enemy-rusher'];
+    const keys = ['enemy-stalker', 'xp-orb-small', 'xp-orb-large', 'enemy-rusher', 'particle-glow'];
 
-    for (let i = 0; i < 18; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       const key = keys[i % keys.length];
-      const angle = (Math.PI * 2 * i) / 18;
-      const dist = 160 + (i % 4) * 140;
+      const angle = (Math.PI * 2 * i) / 20;
+      const dist = 140 + (i % 5) * 145;
       const sprite = this.add
         .image(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, key)
         .setDepth(4)
-        .setAlpha(0.22)
-        .setScale(0.75 + (i % 3) * 0.2);
+        .setAlpha(key === 'particle-glow' ? 0.16 : 0.2)
+        .setScale(0.75 + (i % 3) * 0.18);
+
+      if (key === 'particle-glow') {
+        sprite.setTint(i % 2 === 0 ? PALETTE.amberMain : PALETTE.cyanMain);
+      }
 
       this.ambientDrifters.push({
         sprite,
-        vx: (Math.random() - 0.5) * 28,
-        vy: (Math.random() - 0.5) * 28,
-        rotSpeed: (Math.random() - 0.5) * 0.6,
+        vx: (Math.random() - 0.5) * 24,
+        vy: (Math.random() - 0.5) * 24,
+        rotSpeed: (Math.random() - 0.5) * 0.45,
       });
     }
   }
@@ -347,7 +449,16 @@ export class GameScene extends Phaser.Scene {
           this.applySelectedUpgrade(upgradeId);
         }
       }),
+      gameEvents.on('cmd:settings', (nextSettings) => {
+        this.visualSettings = { ...nextSettings };
+      }),
     );
+  }
+
+  private applyControlledShake(durationMs: number, baseIntensity: number): void {
+    if (this.visualSettings.screenShake === 'off' || this.visualSettings.reducedMotion) return;
+    const factor = this.visualSettings.screenShake === 'subtle' ? 0.45 : 1;
+    this.cameras.main.shake(durationMs, baseIntensity * factor);
   }
 
   private handleResize(gameSize: Phaser.Structs.Size): void {
@@ -381,7 +492,9 @@ export class GameScene extends Phaser.Scene {
 
     this.runState = 'MENU';
     this.player.setVisible(false);
+    this.playerReactorCore.setVisible(false);
     this.playerTurret.setVisible(false);
+    this.playerPoolLight.setVisible(false);
     this.player.setVelocity(0, 0);
     this.cameras.main.stopFollow();
     this.cameras.main.centerOn(ARENA.width / 2, ARENA.height / 2);
@@ -410,6 +523,7 @@ export class GameScene extends Phaser.Scene {
     this.fireCooldownMs = 0;
     this.invulnerableUntilMs = 0;
     this.hudEmitAccumulatorMs = 0;
+    this.turretRecoilOffset = 0;
 
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
@@ -417,8 +531,15 @@ export class GameScene extends Phaser.Scene {
     this.player.setVelocity(0, 0);
     this.player.setAlpha(1);
     this.player.setScale(1);
+    this.player.setRotation(0);
     this.player.setVisible(true);
     this.player.clearTint();
+
+    this.playerReactorCore.setPosition(cx, cy);
+    this.playerReactorCore.setVisible(true);
+
+    this.playerPoolLight.setPosition(cx, cy);
+    this.playerPoolLight.setVisible(true);
 
     this.playerTurret.setPosition(cx, cy);
     this.playerTurret.setRotation(0);
@@ -427,8 +548,8 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.centerOn(cx, cy);
     this.cameras.main.startFollow(this.player, true, 0.14, 0.14);
 
-    // Subtle start pulse ring
-    this.spawnRingPulse(cx, cy, PALETTE.cyanMain, 20, 120, 320);
+    // Restrained reactor activation pulse ring
+    this.spawnRingPulse(cx, cy, PALETTE.amberMain, 20, 125, 340);
 
     // Spawn a small welcoming vanguard outside camera edges so action begins promptly
     for (let i = 0; i < 3; i += 1) {
@@ -505,15 +626,21 @@ export class GameScene extends Phaser.Scene {
     this.runState = 'GAME_OVER';
 
     soundEngine.playGameOver();
-    this.cameras.main.shake(260, 0.01);
+    this.applyControlledShake(280, 0.01);
 
-    // Dramatic cyan shatter effect at player position
-    this.sparkEmitter.setParticleTint(PALETTE.cyanMain);
-    this.sparkEmitter.explode(28, this.player.x, this.player.y);
-    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 14, 160, 420);
+    // Restrained mechanical explosion at player position (scorch smoke + amber metallic sparks)
+    this.smokeEmitter.setParticleTint(0x282e38);
+    this.smokeEmitter.explode(14, this.player.x, this.player.y);
+    this.sparkEmitter.setParticleTint(PALETTE.amberCore);
+    this.sparkEmitter.explode(26, this.player.x, this.player.y);
+    this.glowEmitter.setParticleTint(PALETTE.amberMain);
+    this.glowEmitter.explode(8, this.player.x, this.player.y);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.amberMain, 16, 175, 420);
 
     this.player.setVisible(false);
+    this.playerReactorCore.setVisible(false);
     this.playerTurret.setVisible(false);
+    this.playerPoolLight.setVisible(false);
     this.targetReticle.setVisible(false);
     this.worldHudGraphics.clear();
 
@@ -543,6 +670,7 @@ export class GameScene extends Phaser.Scene {
     const delta = Math.min(rawDelta, 50);
 
     if (this.runState === 'MENU') {
+      this.updateEnvironmentAnimations(delta, _time);
       this.updateAmbientBackdrop(delta);
       return;
     }
@@ -554,6 +682,7 @@ export class GameScene extends Phaser.Scene {
     this.elapsedMs += delta;
     this.simTimeMs += delta;
 
+    this.updateEnvironmentAnimations(delta, this.simTimeMs);
     this.updatePlayerMovement(delta);
     this.updatePlayerRegenAndShield(delta);
     this.updateEnemySpawning(delta);
@@ -570,15 +699,30 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private updateAmbientBackdrop(delta: number): void {
+  private updateEnvironmentAnimations(delta: number, clockMs: number): void {
+    if (this.visualSettings.reducedMotion) return;
     const dt = delta / 1000;
-    this.menuCameraAngle += dt * 0.14;
+
+    // Subtle slow rotation of central sunken reactor turbine
+    this.reactorTurbine.rotation += dt * 0.22;
+
+    // Restrained perimeter warning beacon pulse
+    const pulse = 0.14 + (Math.sin(clockMs * 0.0022) * 0.5 + 0.5) * 0.2;
+    for (let i = 0; i < this.warningBeacons.length; i += 1) {
+      this.warningBeacons[i].setAlpha(pulse);
+    }
+  }
+
+  private updateAmbientBackdrop(delta: number): void {
+    if (this.visualSettings.reducedMotion) return;
+    const dt = delta / 1000;
+    this.menuCameraAngle += dt * 0.12;
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
 
     this.cameras.main.centerOn(
-      cx + Math.cos(this.menuCameraAngle) * 110,
-      cy + Math.sin(this.menuCameraAngle * 0.7) * 80,
+      cx + Math.cos(this.menuCameraAngle) * 100,
+      cy + Math.sin(this.menuCameraAngle * 0.7) * 70,
     );
 
     for (const item of this.ambientDrifters) {
@@ -594,6 +738,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updatePlayerMovement(delta: number): void {
+    const dt = delta / 1000;
     let moveX = 0;
     let moveY = 0;
 
@@ -602,30 +747,58 @@ export class GameScene extends Phaser.Scene {
     if (this.cursors?.up.isDown || this.wasd?.up.isDown) moveY -= 1;
     if (this.cursors?.down.isDown || this.wasd?.down.isDown) moveY += 1;
 
-    if (moveX !== 0 || moveY !== 0) {
+    const moving = moveX !== 0 || moveY !== 0;
+
+    if (moving) {
       const length = Math.hypot(moveX, moveY);
       const nx = moveX / length;
       const ny = moveY / length;
       this.player.setVelocity(nx * this.stats.moveSpeed, ny * this.stats.moveSpeed);
 
-      // Subtle thruster glow trail
-      this.thrusterTrailTimerMs -= delta;
-      if (this.thrusterTrailTimerMs <= 0) {
-        this.thrusterTrailTimerMs = 45;
-        this.glowEmitter.setParticleTint(PALETTE.cyanMain);
-        this.glowEmitter.emitParticleAt(
-          this.player.x - nx * 12,
-          this.player.y - ny * 12,
-          1,
-        );
+      // Mechanical chassis alignment & subtle tread drive pulse
+      const moveAngle = Math.atan2(ny, nx);
+      this.player.rotation = Phaser.Math.Angle.RotateTo(this.player.rotation, moveAngle, 0.12);
+
+      if (!this.visualSettings.reducedMotion) {
+        const stride = 1 + Math.sin(this.simTimeMs * 0.022) * 0.025;
+        this.player.setScale(stride, 2 - stride);
+
+        // Restrained exhaust/thruster vent wake
+        this.thrusterTrailTimerMs -= delta;
+        if (this.thrusterTrailTimerMs <= 0) {
+          this.thrusterTrailTimerMs = 46;
+          this.smokeEmitter.setParticleTint(0x28303b);
+          this.smokeEmitter.emitParticleAt(this.player.x - nx * 16, this.player.y - ny * 16, 1);
+          this.trailEmitter.setParticleTint(PALETTE.cyanMain);
+          this.trailEmitter.emitParticleAt(this.player.x - nx * 14, this.player.y - ny * 14, 1);
+        }
       }
     } else {
       this.player.setVelocity(0, 0);
+      this.player.setScale(1, 1);
     }
 
-    // Subtle idle geometric rotation of the player hull
-    this.player.rotation += (delta / 1000) * 0.55;
-    this.playerTurret.setPosition(this.player.x, this.player.y);
+    // Animated internal reactor core rotor (spins faster under movement load)
+    const reactorRate = moving ? 4.2 : 2.1;
+    this.playerReactorCore.setPosition(this.player.x, this.player.y);
+    if (!this.visualSettings.reducedMotion) {
+      this.playerReactorCore.rotation += dt * reactorRate;
+    }
+
+    // Controlled ambient pool light follows player unit
+    this.playerPoolLight.setPosition(this.player.x, this.player.y);
+
+    // Smooth weapon breech recoil recovery along firing axis
+    if (this.turretRecoilOffset > 0.05) {
+      this.turretRecoilOffset *= Math.exp(-18 * dt);
+    } else {
+      this.turretRecoilOffset = 0;
+    }
+    const turretAngle = this.playerTurret.rotation;
+    this.playerTurret.setPosition(
+      this.player.x - Math.cos(turretAngle) * this.turretRecoilOffset,
+      this.player.y - Math.sin(turretAngle) * this.turretRecoilOffset,
+    );
   }
 
   private updatePlayerRegenAndShield(delta: number): void {
@@ -747,6 +920,10 @@ export class GameScene extends Phaser.Scene {
     enemy.hitFlashUntil = 0;
     enemy.knockbackVx = 0;
     enemy.knockbackVy = 0;
+    enemy.spawnAnimUntil = this.simTimeMs + 180;
+    enemy.hitScaleBoost = 0;
+    enemy.setScale(0.4);
+    enemy.setAlpha(0.35);
   }
 
   private updateEnemies(delta: number): void {
@@ -764,6 +941,27 @@ export class GameScene extends Phaser.Scene {
         enemy.hitFlashUntil = 0;
         enemy.clearTint();
       }
+
+      // Smooth spawn materialization & hit recoil scale punch
+      let baseScale = 1;
+      if (enemy.spawnAnimUntil > 0) {
+        const remaining = enemy.spawnAnimUntil - this.simTimeMs;
+        if (remaining <= 0) {
+          enemy.spawnAnimUntil = 0;
+          enemy.setAlpha(1);
+        } else {
+          const progress = 1 - remaining / 180;
+          baseScale = 0.4 + 0.6 * progress;
+          enemy.setAlpha(0.35 + 0.65 * progress);
+        }
+      }
+
+      if (enemy.hitScaleBoost > 0.004) {
+        enemy.hitScaleBoost *= Math.exp(-16 * dt);
+      } else {
+        enemy.hitScaleBoost = 0;
+      }
+      enemy.setScale(baseScale + enemy.hitScaleBoost);
 
       // Direct chase vector toward player
       const dx = px - enemy.x;
@@ -804,13 +1002,24 @@ export class GameScene extends Phaser.Scene {
 
       enemy.setVelocity(vx, vy);
 
-      // Distinctive geometric orientation
+      // Distinctive mechanical orientation & attack anticipation
+      const aimAngle = Math.atan2(dy, dx);
       if (enemy.enemyKind === 'rusher') {
-        enemy.rotation = Math.atan2(dy, dx);
+        enemy.rotation = aimAngle;
+        if (dist < 135 && !this.visualSettings.reducedMotion) {
+          // Attack anticipation: subtle forward stretch lunge posture
+          enemy.setScale((baseScale + enemy.hitScaleBoost) * 1.1, (baseScale + enemy.hitScaleBoost) * 0.92);
+        }
       } else if (enemy.enemyKind === 'brute') {
-        enemy.rotation += dt * 0.7;
+        enemy.rotation = Phaser.Math.Angle.RotateTo(enemy.rotation, aimAngle, 0.045);
+        if (dist < 115 && !this.visualSettings.reducedMotion) {
+          const chargePulse = 1 + Math.sin(this.simTimeMs * 0.025) * 0.04;
+          enemy.setScale((baseScale + enemy.hitScaleBoost) * chargePulse);
+        }
       } else {
-        enemy.rotation += dt * 1.9;
+        // Stalker mechanical pursuit stride sway
+        const sway = this.visualSettings.reducedMotion ? 0 : Math.sin(this.simTimeMs * 0.008 + i) * 0.14;
+        enemy.rotation = aimAngle + sway;
       }
     }
   }
@@ -834,11 +1043,16 @@ export class GameScene extends Phaser.Scene {
         0.24,
       );
 
-      this.targetReticle.setVisible(true);
-      this.targetReticle.setPosition(nearest.x, nearest.y);
-      this.targetReticle.rotation += (delta / 1000) * 1.6;
-      const reticleScale = nearest.enemyKind === 'brute' ? 1.25 : 0.88;
-      this.targetReticle.setScale(reticleScale);
+      if (this.visualSettings.showTargetReticle) {
+        this.targetReticle.setVisible(true);
+        this.targetReticle.setPosition(nearest.x, nearest.y);
+        this.targetReticle.rotation += (delta / 1000) * 1.8;
+        const pulse = 1 + Math.sin(this.simTimeMs * 0.012) * 0.06;
+        const reticleScale = (nearest.enemyKind === 'brute' ? 1.28 : 0.92) * pulse;
+        this.targetReticle.setScale(reticleScale);
+      } else {
+        this.targetReticle.setVisible(false);
+      }
 
       if (this.fireCooldownMs <= 0) {
         this.fireVolley(targetAngle);
@@ -896,8 +1110,16 @@ export class GameScene extends Phaser.Scene {
       bolt.pierceLeft = this.stats.pierce;
       bolt.bornAt = this.simTimeMs;
       bolt.lifeMs = Math.max(900, Math.round((this.stats.targetRange / this.stats.projectileSpeed) * 1950));
+      bolt.lastTrailAt = this.simTimeMs;
       bolt.hitEnemies = new Set();
     }
+
+    // Muzzle flash & twin-barrel recoil kick
+    const muzzleX = this.player.x + Math.cos(baseAngle) * 28;
+    const muzzleY = this.player.y + Math.sin(baseAngle) * 28;
+    this.glowEmitter.setParticleTint(PALETTE.amberCore);
+    this.glowEmitter.emitParticleAt(muzzleX, muzzleY, 1);
+    this.turretRecoilOffset = 6;
 
     soundEngine.playShoot();
   }
@@ -909,6 +1131,12 @@ export class GameScene extends Phaser.Scene {
     for (let i = bolts.length - 1; i >= 0; i -= 1) {
       const bolt = bolts[i];
       if (!bolt.active) continue;
+
+      if (!this.visualSettings.reducedMotion && this.simTimeMs - bolt.lastTrailAt >= 32) {
+        bolt.lastTrailAt = this.simTimeMs;
+        this.trailEmitter.setParticleTint(PALETTE.cyanMain);
+        this.trailEmitter.emitParticleAt(bolt.x, bolt.y, 1);
+      }
 
       const expired = this.simTimeMs - bolt.bornAt >= bolt.lifeMs;
       const outOfBounds =
@@ -930,9 +1158,10 @@ export class GameScene extends Phaser.Scene {
     bolt.hitEnemies.add(enemy);
     enemy.hp -= bolt.damage;
 
-    // Crisp white hit flash
-    enemy.setTintFill(0xffffff);
-    enemy.hitFlashUntil = this.simTimeMs + 65;
+    // Crisp warm-ivory hit flash & mechanical scale punch
+    enemy.setTintFill(0xede8dc);
+    enemy.hitFlashUntil = this.simTimeMs + 60;
+    enemy.hitScaleBoost = enemy.enemyKind === 'brute' ? 0.08 : 0.14;
 
     // Knockback along projectile trajectory
     const body = bolt.body as Phaser.Physics.Arcade.Body;
@@ -941,12 +1170,19 @@ export class GameScene extends Phaser.Scene {
     enemy.knockbackVx = (body.velocity.x / speed) * kbForce;
     enemy.knockbackVy = (body.velocity.y / speed) * kbForce;
 
-    // Impact sparks & crisp damage popup
-    this.sparkEmitter.setParticleTint(PALETTE.cyanMain);
-    this.sparkEmitter.explode(5, bolt.x, bolt.y);
-    this.spawnDamageText(enemy.x, enemy.y - 14, bolt.damage);
+    // Restrained metallic sparks, muzzle impact flash & crisp damage popup
+    const sparkCount = this.visualSettings.reducedMotion ? 2 : 4;
+    this.sparkEmitter.setParticleTint(PALETTE.amberCore);
+    this.sparkEmitter.explode(sparkCount, bolt.x, bolt.y);
+    this.glowEmitter.setParticleTint(PALETTE.cyanMain);
+    this.glowEmitter.emitParticleAt(bolt.x, bolt.y, 1);
 
-    if (enemy.hp <= 0) {
+    const lethal = enemy.hp <= 0;
+    if (this.visualSettings.showDamageNumbers) {
+      this.spawnDamageText(enemy.x, enemy.y - 16, bolt.damage, lethal);
+    }
+
+    if (lethal) {
       this.destroyEnemy(enemy);
     } else {
       soundEngine.playEnemyHit();
@@ -966,13 +1202,22 @@ export class GameScene extends Phaser.Scene {
 
     this.kills += 1;
 
-    // Red geometric shatter particles
-    this.sparkEmitter.setParticleTint(isHeavy ? PALETTE.redBright : PALETTE.redMain);
-    this.sparkEmitter.explode(isHeavy ? 18 : 10, ex, ey);
+    // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + restrained shockwave
+    const smokeCount = this.visualSettings.reducedMotion ? 2 : isHeavy ? 8 : 4;
+    const shardCount = this.visualSettings.reducedMotion ? 4 : isHeavy ? 16 : 9;
+
+    this.smokeEmitter.setParticleTint(0x282f3a);
+    this.smokeEmitter.explode(smokeCount, ex, ey);
+    this.sparkEmitter.setParticleTint(isHeavy ? PALETTE.amberCore : PALETTE.redBright);
+    this.sparkEmitter.explode(shardCount, ex, ey);
+    this.glowEmitter.setParticleTint(isHeavy ? PALETTE.amberMain : PALETTE.redMain);
+    this.glowEmitter.explode(isHeavy ? 4 : 2, ex, ey);
 
     if (isHeavy) {
-      this.spawnRingPulse(ex, ey, PALETTE.redMain, 16, 78, 240);
-      this.cameras.main.shake(90, 0.0035);
+      this.spawnRingPulse(ex, ey, PALETTE.amberMain, 18, 90, 260);
+      this.applyControlledShake(105, 0.004);
+    } else {
+      this.spawnRingPulse(ex, ey, PALETTE.redMain, 10, 40, 175);
     }
 
     // Drop violet XP orb
@@ -1003,6 +1248,7 @@ export class GameScene extends Phaser.Scene {
     orb.magnetized = false;
     orb.magnetSpeed = 230;
     orb.spawnTime = this.simTimeMs;
+    orb.lastTrailAt = this.simTimeMs;
 
     // Pop-in scale tween
     orb.setScale(0.2);
@@ -1038,6 +1284,13 @@ export class GameScene extends Phaser.Scene {
         orb.magnetSpeed = Math.min(720, orb.magnetSpeed + 920 * dt);
         orb.x += (dx / dist) * orb.magnetSpeed * dt;
         orb.y += (dy / dist) * orb.magnetSpeed * dt;
+        orb.rotation += dt * 7.5;
+
+        if (this.simTimeMs - orb.lastTrailAt >= 36) {
+          orb.lastTrailAt = this.simTimeMs;
+          this.trailEmitter.setParticleTint(PALETTE.violetMain);
+          this.trailEmitter.emitParticleAt(orb.x, orb.y, 1);
+        }
 
         if (dist <= 22) {
           this.collectXpOrb(orb);
@@ -1058,7 +1311,12 @@ export class GameScene extends Phaser.Scene {
     const isLarge = orb.isLarge;
 
     this.glowEmitter.setParticleTint(PALETTE.violetMain);
-    this.glowEmitter.explode(isLarge ? 7 : 3, orb.x, orb.y);
+    this.glowEmitter.explode(isLarge ? 8 : 4, this.player.x, this.player.y);
+    this.sparkEmitter.setParticleTint(PALETTE.violetCore);
+    this.sparkEmitter.explode(isLarge ? 7 : 3, this.player.x, this.player.y);
+    if (isLarge) {
+      this.spawnRingPulse(this.player.x, this.player.y, PALETTE.violetMain, 16, 56, 220);
+    }
     orb.destroy();
 
     soundEngine.playXpPickup(isLarge);
@@ -1082,7 +1340,8 @@ export class GameScene extends Phaser.Scene {
     enemy.knockbackVy = Math.sin(angle) * PLAYER_PHYSICS.knockbackSpeed;
 
     soundEngine.playPlayerDamage();
-    this.cameras.main.shake(150, 0.006);
+    this.applyControlledShake(160, 0.0065);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.redMain, 18, 68, 220);
 
     // Brief crimson edge flash
     this.damageFlashOverlay.setAlpha(0.26);
@@ -1107,44 +1366,92 @@ export class GameScene extends Phaser.Scene {
     const px = this.player.x;
     const py = this.player.y;
 
-    // Subtle magnet field hint ring (very quiet violet hairline)
-    this.worldHudGraphics.lineStyle(1, PALETTE.violetMain, 0.09);
+    // Subtle magnet field hint ring (quiet violet hairline)
+    this.worldHudGraphics.lineStyle(1, PALETTE.violetMain, 0.11);
     this.worldHudGraphics.strokeCircle(px, py, this.stats.magnetRadius);
+
+    // Invulnerability reactive armor shimmer ring
+    if (this.simTimeMs < this.invulnerableUntilMs) {
+      this.worldHudGraphics.lineStyle(2, PALETTE.amberCore, 0.6);
+      this.worldHudGraphics.strokeCircle(px, py, 28);
+    }
 
     // World-space mini health bar beneath player when damaged
     if (this.stats.hp < this.stats.maxHp) {
-      const barW = 42;
+      const barW = 44;
       const barH = 4;
       const bx = px - barW / 2;
-      const by = py + 28;
+      const by = py + 31;
       const ratio = Phaser.Math.Clamp(this.stats.hp / this.stats.maxHp, 0, 1);
 
-      this.worldHudGraphics.fillStyle(0x0b0d10, 0.85);
+      this.worldHudGraphics.fillStyle(0x0b0d10, 0.9);
       this.worldHudGraphics.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
 
       const barColor = ratio <= 0.3 ? PALETTE.redMain : PALETTE.cyanMain;
       this.worldHudGraphics.fillStyle(barColor, 0.95);
       this.worldHudGraphics.fillRect(bx, by, Math.round(barW * ratio), barH);
     }
+
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const enemy = enemyList[i];
+      if (!enemy.active) continue;
+
+      const isBrute = enemy.enemyKind === 'brute';
+
+      // Accessibility: high-contrast silhouette ring & attack anticipation ring
+      if (this.visualSettings.highContrastUnits) {
+        const ringRadius = isBrute ? 27 : enemy.enemyKind === 'rusher' ? 17 : 19;
+        this.worldHudGraphics.lineStyle(1.5, PALETTE.ivoryCore, 0.55);
+        this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, ringRadius);
+      } else if (!this.visualSettings.reducedMotion) {
+        const dx = px - enemy.x;
+        const dy = py - enemy.y;
+        const dSq = dx * dx + dy * dy;
+        const warnDistSq = isBrute ? 115 * 115 : 92 * 92;
+        if (dSq < warnDistSq) {
+          const warnRadius = isBrute ? 28 : 19;
+          this.worldHudGraphics.lineStyle(1.3, PALETTE.amberMain, 0.42);
+          this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, warnRadius);
+        }
+      }
+
+      // Clean world-space mini health bars above damaged enemies
+      if (this.visualSettings.showEnemyHealthBars && enemy.hp < enemy.maxHp && enemy.hp > 0) {
+        const barW = isBrute ? 40 : 24;
+        const barH = isBrute ? 3.5 : 2.5;
+        const offsetY = isBrute ? 31 : 22;
+        const bx = enemy.x - barW / 2;
+        const by = enemy.y - offsetY;
+        const ratio = Phaser.Math.Clamp(enemy.hp / enemy.maxHp, 0, 1);
+
+        this.worldHudGraphics.fillStyle(0x090b0f, 0.88);
+        this.worldHudGraphics.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+        this.worldHudGraphics.fillStyle(isBrute ? PALETTE.amberMain : PALETTE.redMain, 0.94);
+        this.worldHudGraphics.fillRect(bx, by, Math.max(2, Math.round(barW * ratio)), barH);
+      }
+    }
   }
 
-  private spawnDamageText(x: number, y: number, amount: number): void {
+  private spawnDamageText(x: number, y: number, amount: number, lethal = false): void {
     const jitter = (Math.random() - 0.5) * 14;
     const text = this.add
       .text(x + jitter, y, `${amount}`, {
         fontFamily: '"JetBrains Mono", monospace',
-        fontSize: '12px',
-        fontStyle: '600',
-        color: '#E0F2FE',
+        fontSize: lethal ? '14px' : '12px',
+        fontStyle: lethal ? '700' : '600',
+        color: lethal ? '#E5AA56' : '#EDE8DC',
       })
       .setOrigin(0.5)
+      .setScale(lethal ? 1.2 : 1.05)
       .setDepth(30);
 
     this.tweens.add({
       targets: text,
-      y: y - 22,
+      y: y - (lethal ? 28 : 22),
+      scale: 0.92,
       alpha: 0,
-      duration: 380,
+      duration: lethal ? 440 : 360,
       ease: 'Cubic.easeOut',
       onComplete: () => {
         text.destroy();

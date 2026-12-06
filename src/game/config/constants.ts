@@ -1,29 +1,36 @@
 import type { EnemyArchetypeConfig, EnemyKind, PlayerStats } from '../types';
 
 export const PALETTE = {
-  // 60% Dark charcoal canvas & surfaces
-  bgHex: 0x111317,
-  bgCss: '#111317',
-  surfaceCss: '#161920',
-  gridLine: 0x1e222b,
-  gridMajor: 0x262c38,
-  arenaBorder: 0x22d3ee,
+  // Industrial Reactor Noir palette: Graphite black, industrial steel, warm ivory, muted amber, desaturated teal, controlled violet
+  bgHex: 0x0d0f13,
+  bgCss: '#0D0F13',
+  surfaceCss: '#14171D',
+  steelDark: 0x161a21,
+  steelMid: 0x242a35,
+  gridLine: 0x1b2029,
+  gridMajor: 0x28303d,
+  arenaBorder: 0xd98a2b,
 
-  // Glowing cyan player & projectiles
-  cyanCore: 0xe0faff,
-  cyanMain: 0x22d3ee,
-  cyanGlow: 0x06b6d4,
+  // Warm ivory & desaturated teal (Player unit, ordnance, structural accents)
+  ivoryCore: 0xf4efe4,
+  ivoryMuted: 0xc2bbb0,
+  cyanCore: 0xede8dc,
+  cyanMain: 0x4d9a9b,
+  cyanGlow: 0x2c5e60,
 
-  // Red enemies
-  redCore: 0xffd7d7,
-  redMain: 0xef4444,
-  redBright: 0xf87171,
-  redDeep: 0xdc2626,
+  // Muted amber & industrial crimson (Hostile machines & reactor warning beacons)
+  amberCore: 0xf0be74,
+  amberMain: 0xd98a2b,
+  amberDeep: 0x8f5716,
+  redCore: 0xf3d4cc,
+  redMain: 0xc24b45,
+  redBright: 0xd96b52,
+  redDeep: 0x8c312d,
 
-  // Violet XP orbs & level effects
-  violetCore: 0xf3e8ff,
-  violetMain: 0xa855f7,
-  violetGlow: 0x9333ea,
+  // Controlled violet (Energy fragments & evolution)
+  violetCore: 0xe9ddf8,
+  violetMain: 0x8b64c7,
+  violetGlow: 0x583d82,
 } as const;
 
 export const ARENA = {

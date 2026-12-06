@@ -1,8 +1,11 @@
 import { AUDIO_MUTE_STORAGE_KEY } from '../config/constants';
 
+const AUDIO_VOLUME_STORAGE_KEY = 'last_stand_audio_volume_v1';
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted: boolean = false;
+  private volume: number = 0.85;
   private lastShootTime = 0;
   private lastXpTime = 0;
   private lastHitTime = 0;
@@ -11,6 +14,13 @@ class SoundEngine {
     try {
       const saved = localStorage.getItem(AUDIO_MUTE_STORAGE_KEY);
       this.muted = saved === 'true';
+      const savedVol = localStorage.getItem(AUDIO_VOLUME_STORAGE_KEY);
+      if (savedVol !== null) {
+        const parsed = Number(savedVol);
+        if (!Number.isNaN(parsed)) {
+          this.volume = Math.max(0, Math.min(1, parsed));
+        }
+      }
     } catch {
       this.muted = false;
     }
@@ -55,6 +65,23 @@ class SoundEngine {
     return this.muted;
   }
 
+  getVolume(): number {
+    return this.volume;
+  }
+
+  setVolume(nextVolume: number): void {
+    this.volume = Math.max(0, Math.min(1, nextVolume));
+    try {
+      localStorage.setItem(AUDIO_VOLUME_STORAGE_KEY, String(this.volume));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private scaleGain(base: number): number {
+    return Math.max(0.0001, base * this.volume);
+  }
+
   unlock(): void {
     this.ensureContext();
   }
@@ -72,7 +99,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(720, now);
     osc.frequency.exponentialRampToValueAtTime(240, now + 0.065);
 
-    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.setValueAtTime(this.scaleGain(0.055), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
 
     osc.connect(gain);
@@ -94,7 +121,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(210, now);
     osc.frequency.exponentialRampToValueAtTime(95, now + 0.05);
 
-    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.setValueAtTime(this.scaleGain(0.05), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
 
     osc.connect(gain);
@@ -114,7 +141,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(heavy ? 165 : 290, now);
     osc.frequency.exponentialRampToValueAtTime(52, now + (heavy ? 0.16 : 0.1));
 
-    gain.gain.setValueAtTime(heavy ? 0.08 : 0.05, now);
+    gain.gain.setValueAtTime(this.scaleGain(heavy ? 0.08 : 0.05), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.16 : 0.1));
 
     osc.connect(gain);
@@ -137,7 +164,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(baseFreq, now);
     osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.38, now + 0.08);
 
-    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.setValueAtTime(this.scaleGain(0.055), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
 
     osc.connect(gain);
@@ -157,7 +184,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(145, now);
     osc.frequency.exponentialRampToValueAtTime(48, now + 0.2);
 
-    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.setValueAtTime(this.scaleGain(0.11), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
 
     osc.connect(gain);
@@ -180,7 +207,7 @@ class SoundEngine {
       osc.frequency.setValueAtTime(freq, start);
 
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.075, start + 0.015);
+      gain.gain.linearRampToValueAtTime(this.scaleGain(0.075), start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
 
       osc.connect(gain);
@@ -203,7 +230,7 @@ class SoundEngine {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, start);
 
-      gain.gain.setValueAtTime(0.07, start);
+      gain.gain.setValueAtTime(this.scaleGain(0.07), start);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
 
       osc.connect(gain);
@@ -224,7 +251,7 @@ class SoundEngine {
     osc.frequency.setValueAtTime(520, now);
     osc.frequency.exponentialRampToValueAtTime(760, now + 0.045);
 
-    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.setValueAtTime(this.scaleGain(0.045), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
 
     osc.connect(gain);

@@ -1,4 +1,4 @@
-import type { HudSnapshot, RunSummary, UpgradeChoice, UpgradeId } from '../types';
+import type { HudSnapshot, RunSummary, UpgradeChoice, UpgradeId, VisualSettings } from '../types';
 
 export interface GameEventMap {
   // Game -> UI
@@ -20,6 +20,7 @@ export interface GameEventMap {
   'cmd:restart': void;
   'cmd:menu': void;
   'cmd:select-upgrade': UpgradeId;
+  'cmd:settings': VisualSettings;
 }
 
 type EventKey = keyof GameEventMap;

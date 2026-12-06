@@ -72,6 +72,17 @@ export interface PersonalBest {
   bestLevel: number;
 }
 
+export type ScreenShakeMode = 'off' | 'subtle' | 'standard';
+
+export interface VisualSettings {
+  screenShake: ScreenShakeMode;
+  showDamageNumbers: boolean;
+  showTargetReticle: boolean;
+  showEnemyHealthBars: boolean;
+  highContrastUnits: boolean;
+  reducedMotion: boolean;
+}
+
 export interface EnemyArchetypeConfig {
   kind: EnemyKind;
   textureKey: string;

@@ -10,6 +10,7 @@ import { getXpRequiredForLevel, INITIAL_PLAYER_STATS } from './game/config/const
 import { createLastStandGame } from './game/createGame';
 import { gameEvents } from './game/events/gameEvents';
 import { loadPersonalBest } from './game/storage/bestRecord';
+import { loadVisualSettings, saveVisualSettings } from './game/storage/settings';
 import type {
   GameScreen,
   HudSnapshot,
@@ -17,6 +18,7 @@ import type {
   RunSummary,
   UpgradeChoice,
   UpgradeId,
+  VisualSettings,
 } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -43,6 +45,18 @@ export default function App() {
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [best, setBest] = useState<PersonalBest>(() => loadPersonalBest());
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
+  const [volume, setVolume] = useState<number>(() => soundEngine.getVolume());
+  const [visualSettings, setVisualSettings] = useState<VisualSettings>(() => loadVisualSettings());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
+
+  // Sync fullscreen state with browser / Tauri window
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   // Mount Phaser 3 engine once and subscribe to typed EventBus before boot
   useEffect(() => {
@@ -143,6 +157,26 @@ export default function App() {
     setMuted(nextMuted);
   }, []);
 
+  const handleVolumeChange = useCallback((nextVolume: number) => {
+    soundEngine.setVolume(nextVolume);
+    setVolume(soundEngine.getVolume());
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    soundEngine.playUiClick();
+    if (!document.fullscreenElement) {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const handleUpdateVisualSettings = useCallback((next: VisualSettings) => {
+    setVisualSettings(next);
+    saveVisualSettings(next);
+    gameEvents.emit('cmd:settings', next);
+  }, []);
+
   // Global keyboard shortcuts for crisp arcade flow
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -191,12 +225,22 @@ export default function App() {
   }, [screen, levelChoices, handlePause, handleResume, handleSelectUpgrade, handleStart, handleRestart]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#111317]">
+    <div
+      className={`relative h-screen w-screen overflow-hidden bg-[#0D0F13] ${
+        visualSettings.reducedMotion ? 'reduced-motion' : ''
+      }`}
+    >
       {/* Responsive Full-Viewport Phaser 3 Game Canvas */}
       <div
         ref={containerRef}
         className="h-full w-full"
         aria-label="Last Stand game arena"
+      />
+
+      {/* Restrained Atmospheric Noir Screen Vignette */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-10 bg-radial from-transparent via-transparent to-[#06070A]/65"
       />
 
       {/* Gameplay HUD */}
@@ -214,12 +258,18 @@ export default function App() {
         <MainMenu
           best={best}
           muted={muted}
+          volume={volume}
+          isFullscreen={isFullscreen}
+          visualSettings={visualSettings}
           onPlay={handleStart}
           onToggleMute={handleToggleMute}
+          onVolumeChange={handleVolumeChange}
+          onToggleFullscreen={handleToggleFullscreen}
+          onUpdateVisualSettings={handleUpdateVisualSettings}
         />
       )}
 
-      {/* Level-Up Upgrade Selection Modal */}
+      {/* Level-Up Equipment Module Selection Modal */}
       {screen === 'LEVEL_UP' && (
         <LevelUpModal
           level={levelUpNumber}
@@ -228,19 +278,25 @@ export default function App() {
         />
       )}
 
-      {/* Pause Modal */}
+      {/* Pause & Settings Modal */}
       {screen === 'PAUSED' && (
         <PauseModal
           hud={hud}
           muted={muted}
+          volume={volume}
+          isFullscreen={isFullscreen}
+          visualSettings={visualSettings}
           onResume={handleResume}
           onRestart={handleRestart}
           onMainMenu={handleMainMenu}
           onToggleMute={handleToggleMute}
+          onVolumeChange={handleVolumeChange}
+          onToggleFullscreen={handleToggleFullscreen}
+          onUpdateVisualSettings={handleUpdateVisualSettings}
         />
       )}
 
-      {/* Game Over Debrief Modal */}
+      {/* Mission Debrief Game Over Modal */}
       {screen === 'GAME_OVER' && runSummary && (
         <GameOverModal
           summary={runSummary}
