@@ -92,12 +92,12 @@ export function FieldManualModal({ onClose, onReplayTutorial }: FieldManualModal
 
             <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
               <div className="font-mono text-[11px] font-semibold tracking-wider text-[#C24B45] uppercase">
-                04 // Hull, Waves & Difficulty
+                04 // Hull, Waves & Special Abilities
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                Avoid direct machine contact to preserve Hull Integrity. Waves advance every 30s,
-                scaling spawn density, speed, armour, and deploying periodic{' '}
-                <strong className="font-mono text-[#E5AA56]">Elite</strong> units.
+                Activate your operator skill with <strong className="font-mono text-[#EDE8DC]">Shift / E / Right-Click</strong>{' '}
+                or the HUD ability button (Energy Shield, Kinetic Dash, or Attack Drone). Waves
+                advance every 30s with periodic <strong className="font-mono text-[#E5AA56]">Elite</strong> units.
               </p>
             </div>
           </div>
@@ -172,7 +172,7 @@ export function FieldManualModal({ onClose, onReplayTutorial }: FieldManualModal
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-10 flex-1 items-center justify-center rounded border border-[#4D9A9B]/60 bg-[#4D9A9B] font-display text-base font-bold tracking-wider text-[#0D0F13] uppercase transition-colors hover:bg-[#72B9B8]"
+            className="inline-flex h-10 min-h-10 shrink-0 items-center justify-center rounded border border-[#4D9A9B]/60 bg-[#4D9A9B] font-display text-base font-bold tracking-wider text-[#0D0F13] uppercase transition-colors hover:bg-[#72B9B8] sm:flex-1"
           >
             Acknowledge
           </button>

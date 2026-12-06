@@ -1,22 +1,52 @@
-import { BookOpen, Edit3, Play, SlidersHorizontal, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Award,
+  BookOpen,
+  Edit3,
+  Info,
+  Play,
+  Shield,
+  SlidersHorizontal,
+  UserCheck,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
+import { ACHIEVEMENTS } from '../game/config/achievements';
+import { getChassisSkinById, getReactorEffectById } from '../game/config/cosmetics';
+import { OPERATOR_BY_ID } from '../game/config/operators';
 import { sanitizeCallsign } from '../game/storage/profile';
-import type { PersonalBest, PlayerProfile, VisualSettings } from '../game/types';
+import type {
+  AchievementStore,
+  ChassisSkinId,
+  OperatorId,
+  PersonalBest,
+  PlayerProfile,
+  ReactorEffectId,
+  VisualSettings,
+} from '../game/types';
 import { formatDuration } from '../game/utils/format';
+import { AchievementsModal } from './AchievementsModal';
+import { CreditsModal, GAME_VERSION } from './CreditsModal';
 import { FieldManualModal } from './FieldManualModal';
+import { OperatorPreviewSvg } from './OperatorPreviewSvg';
+import { OperatorSelectModal } from './OperatorSelectModal';
 import { SettingsPanel } from './SettingsPanel';
 
 interface MainMenuProps {
   best: PersonalBest;
   profile: PlayerProfile;
+  achievements: AchievementStore;
   muted: boolean;
   volume: number;
   isFullscreen: boolean;
   visualSettings: VisualSettings;
   onPlay: () => void;
   onSaveCallsign: (raw: string) => void;
+  onSelectOperator: (id: OperatorId) => void;
+  onEquipCosmetics: (chassis: ChassisSkinId, reactor: ReactorEffectId) => void;
   onResetTutorial: () => void;
   onToggleMute: () => void;
   onVolumeChange: (nextVolume: number) => void;
@@ -24,17 +54,20 @@ interface MainMenuProps {
   onUpdateVisualSettings: (next: VisualSettings) => void;
 }
 
-type ActiveSubModal = 'none' | 'settings' | 'howto' | 'callsign';
+type ActiveSubModal = 'none' | 'operators' | 'achievements' | 'settings' | 'howto' | 'callsign' | 'credits';
 
 export function MainMenu({
   best,
   profile,
+  achievements,
   muted,
   volume,
   isFullscreen,
   visualSettings,
   onPlay,
   onSaveCallsign,
+  onSelectOperator,
+  onEquipCosmetics,
   onResetTutorial,
   onToggleMute,
   onVolumeChange,
@@ -47,7 +80,11 @@ export function MainMenu({
   const [reactorReady, setReactorReady] = useState(false);
   const hasRecord = best.bestTimeSeconds > 0 || best.bestKills > 0 || best.bestScore > 0;
 
-  // Cinematic reactor activation beat on menu mount
+  const activeOp = OPERATOR_BY_ID[profile.selectedOperator];
+  const activeChassis = getChassisSkinById(profile.chassisSkin);
+  const activeReactor = getReactorEffectById(profile.reactorEffect);
+  const unlockedMedals = ACHIEVEMENTS.filter((a) => Boolean(achievements.unlocked[a.id])).length;
+
   useEffect(() => {
     const timer = window.setTimeout(() => setReactorReady(true), 220);
     return () => window.clearTimeout(timer);
@@ -119,7 +156,6 @@ export function MainMenu({
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-radial from-[#0D0F13]/40 via-[#0D0F13]/78 to-[#07080B]/96 p-5 sm:p-8 lg:p-10">
-      {/* Subtle architectural blueprint lines & film texture */}
       <div className="irn-blueprint-grid pointer-events-none fixed inset-0 opacity-70" />
       <div className="irn-film-grain pointer-events-none fixed inset-0 opacity-60" />
 
@@ -174,57 +210,36 @@ export function MainMenu({
 
       {/* Main Architectural Split Layout */}
       <main className="relative z-10 mx-auto my-auto grid w-full max-w-6xl grid-cols-1 items-center gap-8 py-4 lg:grid-cols-12 lg:gap-12">
-        {/* Left: Original Branding, Navigation & Service Record */}
+        {/* Left: Branding, Operator Card, Navigation & Service Record */}
         <motion.section
           initial={{ opacity: 0, x: -14 }}
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.45, ease: 'easeOut' }}
           className="flex flex-col items-start text-left lg:col-span-7"
         >
-          {/* Original Unit Crest + Designation Tag */}
           <div className="flex items-center gap-3.5">
-            <svg
-              width="44"
-              height="44"
-              viewBox="0 0 44 44"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <polygon
-                points="22,3 35,8.5 41,22 35,35.5 22,41 9,35.5 3,22 9,8.5"
-                fill="#171B22"
-                stroke="#4D9A9B"
-                strokeWidth="1.8"
-              />
-              <polygon
-                points="22,10 31,14 34,22 31,30 22,34 13,30 10,22 13,14"
-                fill="#0E1116"
-                stroke="#EDE8DC"
-                strokeOpacity="0.35"
-                strokeWidth="1.1"
-              />
-              <circle cx="22" cy="22" r="4.2" fill="#D98A2B" />
-              <circle cx="22" cy="22" r="1.8" fill="#EDE8DC" />
-            </svg>
-
+            <OperatorPreviewSvg
+              operatorId={activeOp.id}
+              accentHex={activeReactor.previewHex}
+              chassisTintHex={activeChassis.tintNum ? activeChassis.previewHex : undefined}
+              className="h-12 w-12 shrink-0"
+            />
             <div>
-              <div className="font-mono text-[11px] font-semibold tracking-[0.26em] text-[#D98A2B] uppercase">
+              <div className="font-mono text-[11px] font-semibold tracking-[0.24em] text-[#D98A2B] uppercase">
                 Automated Defence Protocol
               </div>
-              <div className="font-mono text-[11px] tracking-[0.16em] text-[#A6A094]">
-                MODE: {visualSettings.combatMode === 'manual' ? 'MANUAL FIRE' : 'AUTO-FIRE'} //{' '}
-                {profile.callsign}
+              <div className="font-mono text-[11px] tracking-[0.14em] text-[#A6A094]">
+                UNIT: {activeOp.name.toUpperCase()} ·{' '}
+                {visualSettings.combatMode === 'manual' ? 'MANUAL FIRE' : 'AUTO-FIRE'}
               </div>
             </div>
           </div>
 
-          {/* Industrial Stencil Wordmark */}
-          <h1 className="mt-5 font-display text-6xl font-extrabold tracking-[0.04em] text-[#EDE8DC] uppercase sm:text-7xl lg:text-8xl">
+          <h1 className="mt-4 font-display text-6xl font-extrabold tracking-[0.04em] text-[#EDE8DC] uppercase sm:text-7xl lg:text-8xl">
             LAST STAND
           </h1>
 
-          {/* Precision Rule & Hazard Accent */}
-          <div className="mt-3 flex w-full max-w-md items-center gap-3">
+          <div className="mt-2.5 flex w-full max-w-md items-center gap-3">
             <div className="h-0.5 w-14 bg-[#D98A2B]" />
             <div className="h-px flex-1 bg-[#2B323F]" />
             <span className="font-mono text-[10px] tracking-[0.2em] text-[#72B9B8] uppercase">
@@ -232,17 +247,17 @@ export function MainMenu({
             </span>
           </div>
 
-          <p className="mt-4 max-w-lg text-sm leading-relaxed text-[#A6A094] sm:text-base">
-            Hold the sub-level reactor deck against escalating autonomous machines. Aim manually or
-            engage auto-targeting, collect violet containment shards, and survive wave surges.
+          <p className="mt-3.5 max-w-lg text-sm leading-relaxed text-[#A6A094] sm:text-base">
+            Deploy Vanguard, Striker, or Engineer onto the sub-level reactor deck. Harvest violet
+            shards, unlock chassis cosmetics, and endure escalating waves.
           </p>
 
           {/* Primary & Secondary Action Hierarchy */}
-          <div className="mt-7 flex w-full max-w-md flex-col gap-3">
+          <div className="mt-6 flex w-full max-w-md flex-col gap-2.5">
             <button
               type="button"
               onClick={handleInitiateClick}
-              className="group relative flex h-14 w-full items-center justify-between overflow-hidden rounded border border-[#E5AA56]/60 bg-linear-to-r from-[#D98A2B] to-[#B86E1D] px-6 font-display text-xl font-bold tracking-[0.08em] text-[#0D0F13] uppercase shadow-[0_10px_32px_-8px_rgba(217,138,43,0.45)] transition-all duration-150 hover:from-[#E5AA56] hover:to-[#D98A2B] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EDE8DC]"
+              className="group relative flex h-13 w-full items-center justify-between overflow-hidden rounded border border-[#E5AA56]/60 bg-linear-to-r from-[#D98A2B] to-[#B86E1D] px-6 font-display text-xl font-bold tracking-[0.08em] text-[#0D0F13] uppercase shadow-[0_10px_32px_-8px_rgba(217,138,43,0.45)] transition-all duration-150 hover:from-[#E5AA56] hover:to-[#D98A2B] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EDE8DC]"
             >
               <span className="flex items-center gap-3">
                 <Play className="h-5 w-5 fill-current" />
@@ -253,22 +268,42 @@ export function MainMenu({
               </span>
             </button>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => openModal('operators')}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-3 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28]"
+              >
+                <Shield className="h-4 w-4 text-[#4D9A9B]" />
+                <span>Operators ({activeOp.name})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openModal('achievements')}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-3 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#8B64C7]/65 hover:bg-[#1A1F28]"
+              >
+                <Award className="h-4 w-4 text-[#AD8AE4]" />
+                <span>Medals ({unlockedMedals}/{ACHIEVEMENTS.length})</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => openModal('howto')}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#72B9B8]"
+                className="inline-flex h-10 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28]"
               >
-                <BookOpen className="h-4 w-4 text-[#72B9B8]" />
+                <BookOpen className="h-3.5 w-3.5 text-[#72B9B8]" />
                 <span>How to Play</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => openModal('settings')}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#D98A2B]/65 hover:bg-[#1A1F28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D98A2B]"
+                className="inline-flex h-10 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#D98A2B]/65 hover:bg-[#1A1F28]"
               >
-                <SlidersHorizontal className="h-4 w-4 text-[#E5AA56]" />
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#E5AA56]" />
                 <span>Settings</span>
               </button>
             </div>
@@ -276,7 +311,7 @@ export function MainMenu({
 
           {/* Service Record Telemetry Strip */}
           {hasRecord && (
-            <div className="mt-6 grid w-full max-w-md grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="mt-5 grid w-full max-w-md grid-cols-2 gap-2 sm:grid-cols-4">
               <div className="irn-bezel rounded border border-[#2B323F] px-3 py-2">
                 <div className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
                   Best Score
@@ -327,7 +362,7 @@ export function MainMenu({
           <div className="irn-plate relative flex h-[370px] w-[370px] items-center justify-center overflow-hidden rounded-lg border border-[#2B323F]">
             <div className="irn-hazard-stripe absolute inset-x-0 top-0 h-2 border-b border-[#2B323F]" />
             <div className="absolute top-4 left-4 font-mono text-[10px] tracking-widest text-[#A6A094]">
-              RX-09 // TURBINE
+              RX-09 // {activeOp.codename}
             </div>
             <div className="absolute top-4 right-4 font-mono text-[10px] tracking-widest text-[#72B9B8]">
               {reactorReady ? 'ARMED' : 'BOOT'}
@@ -342,8 +377,8 @@ export function MainMenu({
                 cy="145"
                 r="116"
                 fill="none"
-                stroke="#4D9A9B"
-                strokeOpacity="0.32"
+                stroke={activeOp.accentHex}
+                strokeOpacity="0.35"
                 strokeWidth="1"
                 strokeDasharray="12 8"
               />
@@ -357,7 +392,7 @@ export function MainMenu({
                     width="4"
                     height="14"
                     rx="1"
-                    fill={idx % 3 === 0 ? '#D98A2B' : '#37404D'}
+                    fill={idx % 3 === 0 ? activeOp.accentHex : '#37404D'}
                     transform={`rotate(${idx * 30} 145 145)`}
                   />
                 ))}
@@ -379,7 +414,7 @@ export function MainMenu({
                     key={idx}
                     points="145,86 151,116 141,116"
                     fill="#232A35"
-                    stroke="#4D9A9B"
+                    stroke={activeOp.accentHex}
                     strokeOpacity="0.55"
                     strokeWidth="1"
                     transform={`rotate(${idx * 60} 145 145)`}
@@ -390,7 +425,7 @@ export function MainMenu({
               <polygon
                 points="145,109 170,120 181,145 170,170 145,181 120,170 109,145 120,120"
                 fill="#181D25"
-                stroke="#72B9B8"
+                stroke={activeOp.accentHex}
                 strokeWidth="2"
               />
               <circle cx="145" cy="145" r="16" fill="#0D0F13" stroke="#D98A2B" strokeWidth="1.6" />
@@ -404,14 +439,14 @@ export function MainMenu({
             </svg>
 
             <div className="absolute inset-x-4 bottom-3 flex items-center justify-between border-t border-[#2B323F] pt-2 font-mono text-[10px] tracking-wider text-[#A6A094]">
-              <span>ORDNANCE: TWIN-RAIL</span>
+              <span>SKILL: {activeOp.abilityName.toUpperCase()}</span>
               <span className="text-[#D98A2B]">THREAT: IMMINENT</span>
             </div>
           </div>
         </motion.aside>
       </main>
 
-      {/* Bottom Controls Reference Strip */}
+      {/* Bottom Controls & Version/Credits Strip */}
       <footer className="relative z-10 mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-4 border-t border-[#2B323F]/80 pt-4 text-xs text-[#A6A094]">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <span className="inline-flex items-center gap-2">
@@ -422,25 +457,63 @@ export function MainMenu({
           </span>
           <span className="inline-flex items-center gap-2">
             <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#72B9B8]">
-              Mouse + LMB / Space
+              LMB / Space
             </kbd>
-            <span>Manual Fire (or Auto-Fire in Settings)</span>
+            <span>Fire</span>
           </span>
           <span className="inline-flex items-center gap-2">
-            <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#EDE8DC]">
-              Esc / P
+            <kbd className="rounded border border-[#2B323F] bg-[#14171D] px-2 py-0.5 font-mono text-[11px] font-medium text-[#E5AA56]">
+              Shift / E / RMB
             </kbd>
-            <span>Pause</span>
+            <span>Special Ability</span>
           </span>
         </div>
 
-        <span className="font-mono text-[10px] tracking-widest text-[#A6A094]/75 uppercase">
-          Industrial Reactor Noir // Original Build
-        </span>
+        <button
+          type="button"
+          onClick={() => openModal('credits')}
+          className="inline-flex items-center gap-1.5 rounded border border-[#2B323F] bg-[#12151B] px-2.5 py-1 font-mono text-[10px] tracking-wider text-[#A6A094] uppercase transition-colors hover:border-[#EDE8DC]/40 hover:text-[#EDE8DC]"
+        >
+          <Info className="h-3 w-3 text-[#72B9B8]" />
+          <span>{GAME_VERSION} // Credits</span>
+        </button>
       </footer>
 
-      {/* Callsign, Settings & How to Play Modals */}
+      {/* Sub-Modals */}
       <AnimatePresence>
+        {subModal === 'operators' && (
+          <OperatorSelectModal
+            key="operators-modal"
+            selectedOperator={profile.selectedOperator}
+            chassisSkin={profile.chassisSkin}
+            reactorEffect={profile.reactorEffect}
+            best={best}
+            achievements={achievements}
+            onSelectOperator={onSelectOperator}
+            onEquipCosmetics={onEquipCosmetics}
+            onDeploy={() => {
+              setSubModal('none');
+              handleInitiateClick();
+            }}
+            onClose={() => openModal('none')}
+          />
+        )}
+
+        {subModal === 'achievements' && (
+          <AchievementsModal
+            key="achievements-modal"
+            store={achievements}
+            chassisSkin={profile.chassisSkin}
+            reactorEffect={profile.reactorEffect}
+            onEquipCosmetics={onEquipCosmetics}
+            onClose={() => openModal('none')}
+          />
+        )}
+
+        {subModal === 'credits' && (
+          <CreditsModal key="credits-modal" onClose={() => openModal('none')} />
+        )}
+
         {subModal === 'callsign' && (
           <motion.div
             key="callsign-backdrop"

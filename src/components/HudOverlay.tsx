@@ -1,20 +1,24 @@
-import { CheckCircle2, Crosshair, Pause, ShieldAlert, Volume2, VolumeX, X } from 'lucide-react';
+import { Award, CheckCircle2, Crosshair, Pause, ShieldAlert, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
+import { ACHIEVEMENT_BY_ID } from '../game/config/achievements';
+import { OPERATOR_BY_ID } from '../game/config/operators';
 import { gameEvents } from '../game/events/gameEvents';
-import type { HudAnnouncement, HudSnapshot, TouchControlsMode } from '../game/types';
+import type { AchievementId, HudAnnouncement, HudSnapshot, TouchControlsMode } from '../game/types';
 import { formatDuration } from '../game/utils/format';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
   callsign: string;
   announcement: HudAnnouncement | null;
+  achievementBanner: AchievementId | null;
   showTutorial: boolean;
   touchControlsMode: TouchControlsMode;
   muted: boolean;
   onPause: () => void;
   onToggleMute: () => void;
   onToggleCombatMode: () => void;
+  onActivateAbility: () => void;
   onDismissTutorial: () => void;
 }
 
@@ -29,19 +33,29 @@ export function HudOverlay({
   hud,
   callsign,
   announcement,
+  achievementBanner,
   showTutorial,
   touchControlsMode,
   muted,
   onPause,
   onToggleMute,
   onToggleCombatMode,
+  onActivateAbility,
   onDismissTutorial,
 }: HudOverlayProps) {
   const hpRatio = hud.maxHp > 0 ? Math.max(0, Math.min(1, hud.hp / hud.maxHp)) : 0;
   const xpRatio = hud.xpToNext > 0 ? Math.max(0, Math.min(1, hud.xp / hud.xpToNext)) : 0;
   const lowHp = hpRatio <= 0.3;
 
-  // Delayed trailing damage bar for crisp mechanical instrumentation feedback
+  const op = OPERATOR_BY_ID[hud.operatorId];
+  const abilityReady = hud.abilityCooldownMs <= 0;
+  const abilityActive = hud.abilityActiveMs > 0;
+  const abilityProgress = abilityActive
+    ? Math.max(0, Math.min(1, hud.abilityActiveMs / Math.max(1, hud.abilityMaxActiveMs)))
+    : abilityReady
+      ? 1
+      : 1 - Math.max(0, Math.min(1, hud.abilityCooldownMs / Math.max(1, hud.abilityMaxCooldownMs)));
+
   const [trailHpRatio, setTrailHpRatio] = useState(hpRatio);
   const prevHpRatioRef = useRef(hpRatio);
 
@@ -58,7 +72,6 @@ export function HudOverlay({
     prevHpRatioRef.current = hpRatio;
   }, [hpRatio]);
 
-  // Detect coarse pointer / touch capability for automatic mobile controls
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   useEffect(() => {
     const checkTouch = () => {
@@ -74,7 +87,6 @@ export function HudOverlay({
   const showTouchPads =
     touchControlsMode === 'always' || (touchControlsMode === 'auto' && isTouchDevice);
 
-  // Auto-dismiss tutorial cleanly once player completes all 3 core actions
   const tutorialComplete = hud.hasMoved && hud.hasFired && hud.hasCollectedXp;
   useEffect(() => {
     if (!showTutorial || !tutorialComplete) return;
@@ -84,7 +96,6 @@ export function HudOverlay({
     return () => window.clearTimeout(timer);
   }, [showTutorial, tutorialComplete, onDismissTutorial]);
 
-  // Virtual touch thumbstick & fire pad state
   const movePadRef = useRef<HTMLDivElement | null>(null);
   const firePadRef = useRef<HTMLDivElement | null>(null);
   const [moveKnob, setMoveKnob] = useState({ x: 0, y: 0 });
@@ -137,20 +148,22 @@ export function HudOverlay({
     gameEvents.emit('cmd:touch-fire', { active: false });
   };
 
+  const achievementDef = achievementBanner ? ACHIEVEMENT_BY_ID[achievementBanner] : null;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between overflow-hidden">
       {/* Top Tactical Instrumentation Strip */}
       <div className="flex w-full flex-col items-center">
         <header className="flex w-full flex-wrap items-start justify-between gap-2 px-3 pt-3 sm:flex-nowrap sm:gap-3 sm:px-6 sm:pt-4">
-          {/* Left: Operator Callsign & Hull Integrity */}
+          {/* Left: Operator Callsign, Unit & Hull Integrity */}
           <div
-            className={`irn-bezel order-1 w-[176px] max-w-[50vw] rounded border px-2.5 py-2 backdrop-blur-md transition-colors sm:w-64 sm:px-3.5 sm:py-2.5 ${
+            className={`irn-bezel order-1 w-[178px] max-w-[52vw] rounded border px-2.5 py-2 backdrop-blur-md transition-colors sm:w-68 sm:px-3.5 sm:py-2.5 ${
               lowHp ? 'border-[#C24B45]/75' : 'border-[#2B323F]'
             }`}
           >
             <div className="mb-1 flex items-center justify-between gap-2 border-b border-white/8 pb-1 font-mono text-[10px]">
               <span className="truncate font-semibold tracking-wider text-[#D98A2B] uppercase">
-                OP // {callsign}
+                {callsign} · {op.name}
               </span>
               <span className="shrink-0 text-[#AD8AE4] tabular-nums">
                 LVL {String(hud.level).padStart(2, '0')}
@@ -162,7 +175,7 @@ export function HudOverlay({
                 {lowHp ? (
                   <ShieldAlert className="h-3 w-3 animate-pulse text-[#C24B45]" />
                 ) : (
-                  <span className="h-1.5 w-1.5 rounded-xs bg-[#4D9A9B]" />
+                  <span className="h-1.5 w-1.5 rounded-xs" style={{ backgroundColor: op.accentHex }} />
                 )}
                 <span>{lowHp ? 'Critical' : 'Hull'}</span>
               </span>
@@ -192,7 +205,7 @@ export function HudOverlay({
             </div>
           </div>
 
-          {/* Center: Mission Clock & Sector Wave (wraps cleanly onto second row on narrow mobile) */}
+          {/* Center: Mission Clock & Sector Wave */}
           <div className="irn-bezel relative order-3 flex w-full items-center justify-center gap-3 rounded border border-[#2B323F] px-3 py-1.5 text-center backdrop-blur-md sm:order-2 sm:w-auto sm:flex-col sm:gap-0 sm:px-5 sm:py-2">
             <div className="absolute inset-x-3 top-0 h-0.5 bg-[#D98A2B]/75" />
             <div className="font-mono text-base font-bold tracking-tight text-[#EDE8DC] tabular-nums sm:text-2xl">
@@ -271,7 +284,7 @@ export function HudOverlay({
           </div>
         </header>
 
-        {/* Wave / Milestone / Elite Announcement Toast */}
+        {/* Wave / Milestone / Ability Announcement Toast */}
         <AnimatePresence>
           {announcement && (
             <motion.div
@@ -280,7 +293,7 @@ export function HudOverlay({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -6, scale: 0.96 }}
               transition={{ duration: 0.22 }}
-              className={`mt-2.5 rounded border px-4 py-1.5 text-center shadow-lg backdrop-blur-md ${ANNOUNCEMENT_TONES[announcement.tone]}`}
+              className={`mt-2 rounded border px-4 py-1.5 text-center shadow-lg backdrop-blur-md ${ANNOUNCEMENT_TONES[announcement.tone]}`}
             >
               <div className="font-mono text-xs font-bold tracking-[0.18em] uppercase">
                 {announcement.title}
@@ -289,11 +302,36 @@ export function HudOverlay({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Achievement Medal Unlocked Toast */}
+        <AnimatePresence>
+          {achievementDef && (
+            <motion.div
+              key={`ach-${achievementDef.id}`}
+              initial={{ opacity: 0, y: -8, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.96 }}
+              transition={{ duration: 0.22 }}
+              className="mt-2 inline-flex items-center gap-2.5 rounded border border-[#D98A2B]/80 bg-[#18140E]/95 px-4 py-1.5 shadow-xl backdrop-blur-md"
+            >
+              <Award className="h-4 w-4 text-[#E5AA56]" />
+              <div className="text-left">
+                <div className="font-mono text-[10px] font-bold tracking-[0.16em] text-[#E5AA56] uppercase">
+                  Medal Unlocked: {achievementDef.title}
+                </div>
+                {achievementDef.rewardLabel && (
+                  <div className="font-mono text-[10px] text-[#EDE8DC]/80">
+                    {achievementDef.rewardLabel}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Bottom Region: Optional First-Time Tutorial, Touch Controls & XP Bar */}
-      <div className="flex flex-col gap-2.5 px-3 pb-3 sm:px-6 sm:pb-4">
-        {/* Skippable First-Time Field Tutorial Micro-Banner */}
+      {/* Bottom Region: Tutorial, Ability Cooldown Control, Touch Controls & XP Bar */}
+      <div className="flex flex-col gap-2 px-3 pb-3 sm:px-6 sm:pb-4">
         <AnimatePresence>
           {showTutorial && (
             <motion.div
@@ -303,9 +341,9 @@ export function HudOverlay({
               transition={{ duration: 0.2 }}
               onMouseDown={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
-              className="pointer-events-auto mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded border border-[#4D9A9B]/55 bg-[#10141B]/92 px-3.5 py-2.5 shadow-xl backdrop-blur-md"
+              className="pointer-events-auto mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded border border-[#4D9A9B]/55 bg-[#10141B]/92 px-3.5 py-2 shadow-xl backdrop-blur-md"
             >
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                 <span className="font-mono text-[10px] font-bold tracking-wider text-[#D98A2B] uppercase">
                   Field Guide:
                 </span>
@@ -352,13 +390,12 @@ export function HudOverlay({
           )}
         </AnimatePresence>
 
-        {/* Compact Touch Controls (Non-obstructing bottom corners) */}
+        {/* Compact Touch Controls (when enabled) */}
         {showTouchPads && (
           <div
             className="flex items-end justify-between px-1 pb-1"
             onMouseDown={(e) => e.stopPropagation()}
           >
-            {/* Left Thumbstick: Movement */}
             <div
               ref={movePadRef}
               onPointerDown={(e) => {
@@ -384,7 +421,6 @@ export function HudOverlay({
               />
             </div>
 
-            {/* Right Touch Fire / Aim Pad */}
             {hud.combatMode === 'manual' ? (
               <div
                 ref={firePadRef}
@@ -422,15 +458,74 @@ export function HudOverlay({
           </div>
         )}
 
-        {/* Bottom Controlled-Violet Reactor Charge Bar */}
-        <footer className="w-full">
-          <div className="irn-bezel rounded border border-[#2B323F] px-3.5 py-2 backdrop-blur-md">
+        {/* Bottom Operator Ability Cooldown + Reactor XP Bar Row */}
+        <footer className="flex w-full flex-col gap-2 sm:flex-row sm:items-stretch">
+          {/* Operator Special Ability Control & Cooldown Gauge */}
+          <button
+            type="button"
+            disabled={!abilityReady}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onActivateAbility();
+            }}
+            aria-label={`${hud.abilityName} ability (${
+              abilityActive
+                ? 'Active'
+                : abilityReady
+                  ? 'Ready'
+                  : `${(hud.abilityCooldownMs / 1000).toFixed(1)}s cooldown`
+            })`}
+            className={`irn-bezel pointer-events-auto relative flex w-full shrink-0 flex-col justify-between overflow-hidden rounded border px-3 py-2 text-left backdrop-blur-md transition-colors sm:w-56 ${
+              abilityActive
+                ? 'border-[#E5AA56] shadow-[0_0_18px_rgba(217,138,43,0.3)]'
+                : abilityReady
+                  ? 'border-[#4D9A9B]/75 hover:border-[#EDE8DC]/60'
+                  : 'border-[#2B323F] opacity-85'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#EDE8DC] uppercase">
+                <Zap className="h-3.5 w-3.5" style={{ color: op.accentHex }} />
+                <span>{hud.abilityName}</span>
+              </span>
+              <span
+                className={`font-mono text-[10px] font-bold tabular-nums uppercase ${
+                  abilityActive
+                    ? 'text-[#E5AA56]'
+                    : abilityReady
+                      ? 'text-[#72B9B8]'
+                      : 'text-[#A6A094]'
+                }`}
+              >
+                {abilityActive
+                  ? `ACTIVE ${(hud.abilityActiveMs / 1000).toFixed(1)}s`
+                  : abilityReady
+                    ? 'READY [SHIFT/E]'
+                    : `${(hud.abilityCooldownMs / 1000).toFixed(1)}s`}
+              </span>
+            </div>
+
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-xs bg-[#0B0D11]">
+              <div
+                className="h-full transition-[width] duration-100 ease-linear"
+                style={{
+                  width: `${abilityProgress * 100}%`,
+                  backgroundColor: abilityActive ? '#E5AA56' : op.accentHex,
+                }}
+              />
+            </div>
+          </button>
+
+          {/* Controlled-Violet Reactor Charge Bar */}
+          <div className="irn-bezel flex-1 rounded border border-[#2B323F] px-3.5 py-2 backdrop-blur-md">
             <div className="mb-1.5 flex items-center justify-between text-xs">
               <div className="flex items-center gap-2.5">
                 <span className="rounded border border-[#8B64C7]/50 bg-[#8B64C7]/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#E9DDF8] tabular-nums">
                   CORE LVL {String(hud.level).padStart(2, '0')}
                 </span>
-                <span className="hidden font-mono text-[10px] tracking-[0.16em] text-[#A6A094] uppercase sm:inline">
+                <span className="hidden font-mono text-[10px] tracking-[0.16em] text-[#A6A094] uppercase md:inline">
                   Containment Shard Charge ({Math.round(xpRatio * 100)}%)
                 </span>
               </div>

@@ -6,6 +6,28 @@ export type CombatMode = 'manual' | 'auto';
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
 
+export type OperatorId = 'vanguard' | 'striker' | 'engineer';
+
+export type ChassisSkinId =
+  | 'standard_issue'
+  | 'ivory_guard'
+  | 'amber_hazard'
+  | 'obsidian_teal'
+  | 'violet_core';
+
+export type ReactorEffectId = 'standard_core' | 'amber_vent' | 'violet_surge' | 'ivory_arc';
+
+export type RunRankGrade = 'S' | 'A' | 'B' | 'C' | 'D';
+
+export type AchievementId =
+  | 'first_deployment'
+  | 'first_elite'
+  | 'century_slayer'
+  | 'wave_five'
+  | 'core_overload'
+  | 'five_minutes'
+  | 'master_all_operators';
+
 export type UpgradeId =
   | 'rapid_fire'
   | 'high_caliber'
@@ -34,6 +56,30 @@ export interface UpgradeChoice extends UpgradeDefinition {
   nextLevel: number;
 }
 
+export interface OperatorDefinition {
+  id: OperatorId;
+  name: string;
+  codename: string;
+  role: string;
+  summary: string;
+  accentHex: string;
+  accentNum: number;
+  chassisTexture: string;
+  turretTexture: string;
+  abilityName: string;
+  abilityDescription: string;
+  abilityCooldownMs: number;
+  abilityDurationMs: number;
+  armorReduction: number;
+  stats: PlayerStats;
+  statRatings: {
+    hull: number;
+    mobility: number;
+    firepower: number;
+    defense: number;
+  };
+}
+
 export interface PlayerStats {
   hp: number;
   maxHp: number;
@@ -56,6 +102,7 @@ export interface HudAnnouncement {
 }
 
 export interface HudSnapshot {
+  operatorId: OperatorId;
   hp: number;
   maxHp: number;
   xp: number;
@@ -67,25 +114,49 @@ export interface HudSnapshot {
   wave: number;
   combatMode: CombatMode;
   fireCooldownRatio: number;
+  abilityName: string;
+  abilityCooldownMs: number;
+  abilityMaxCooldownMs: number;
+  abilityActiveMs: number;
+  abilityMaxActiveMs: number;
   hasMoved: boolean;
   hasFired: boolean;
   hasCollectedXp: boolean;
   upgrades: Partial<Record<UpgradeId, number>>;
 }
 
+export interface RunRankBreakdown {
+  grade: RunRankGrade;
+  title: string;
+  reasons: string[];
+}
+
 export interface RunSummary {
   callsign: string;
+  operatorId: OperatorId;
   elapsedSeconds: number;
   kills: number;
   elitesDefeated: number;
   level: number;
   wave: number;
   score: number;
+  rank: RunRankBreakdown;
+  newlyUnlockedAchievements: AchievementId[];
   upgrades: Partial<Record<UpgradeId, number>>;
   isNewBestTime: boolean;
   isNewBestKills: boolean;
   isNewBestScore: boolean;
   isNewBestWave: boolean;
+  isNewOperatorBestScore: boolean;
+}
+
+export interface OperatorBestRecord {
+  bestScore: number;
+  bestTimeSeconds: number;
+  bestKills: number;
+  bestLevel: number;
+  bestWave: number;
+  runsCompleted: number;
 }
 
 export interface PersonalBest {
@@ -94,12 +165,45 @@ export interface PersonalBest {
   bestLevel: number;
   bestWave: number;
   bestScore: number;
+  byOperator: Partial<Record<OperatorId, OperatorBestRecord>>;
 }
 
 export interface PlayerProfile {
   callsign: string;
   callsignConfigured: boolean;
   tutorialDismissed: boolean;
+  selectedOperator: OperatorId;
+  chassisSkin: ChassisSkinId;
+  reactorEffect: ReactorEffectId;
+}
+
+export interface AchievementDefinition {
+  id: AchievementId;
+  title: string;
+  description: string;
+  target: number;
+  rewardLabel?: string;
+}
+
+export interface AchievementStore {
+  unlocked: Partial<Record<AchievementId, string>>;
+  totalKills: number;
+  totalElites: number;
+  totalRuns: number;
+  bestWave: number;
+  bestLevel: number;
+  bestTimeSeconds: number;
+  operatorsMastered: Partial<Record<OperatorId, boolean>>;
+}
+
+export interface CosmeticItem<T extends string> {
+  id: T;
+  name: string;
+  description: string;
+  previewHex: string;
+  tintNum: number | null;
+  unlockAchievementId?: AchievementId;
+  unlockRequirementText: string;
 }
 
 export type ScreenShakeMode = 'off' | 'subtle' | 'standard';

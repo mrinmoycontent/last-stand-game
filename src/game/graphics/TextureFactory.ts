@@ -271,8 +271,8 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     ctx.stroke();
   });
 
-  // 4. PLAYER: Armoured Mechanical Defence Unit (104x104)
-  createCanvasTexture(scene, 'player-core', 104, 104, (ctx, w, h) => {
+  // 4A. PLAYER (VANGUARD): Armoured Mechanical Defence Unit (104x104)
+  createCanvasTexture(scene, 'player-core-vanguard', 104, 104, (ctx, w, h) => {
     const cx = w / 2;
     const cy = h / 2;
 
@@ -359,6 +359,124 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     ctx.stroke();
   });
 
+  // 4B. PLAYER (STRIKER): Lightweight Swept-Wing Assault Interceptor (104x104, oriented right)
+  createCanvasTexture(scene, 'player-core-striker', 104, 104, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    const shadow = ctx.createRadialGradient(cx, cy + 3, 6, cx, cy + 3, 35);
+    shadow.addColorStop(0, 'rgba(0, 0, 0, 0.6)');
+    shadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = shadow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Swept rear vector thruster nacelles
+    ctx.fillStyle = '#181C24';
+    ctx.strokeStyle = '#D98A2B';
+    ctx.lineWidth = 1.5;
+    drawChamferedRect(ctx, cx - 24, cy - 17, 16, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+    drawChamferedRect(ctx, cx - 24, cy + 9, 16, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Main swept-wing delta interceptor frame
+    const frameGrad = ctx.createLinearGradient(cx - 20, cy - 18, cx + 22, cy + 18);
+    frameGrad.addColorStop(0, '#323A47');
+    frameGrad.addColorStop(1, '#14181F');
+    ctx.fillStyle = frameGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx + 23, cy);
+    ctx.lineTo(cx + 2, cy - 19);
+    ctx.lineTo(cx - 17, cy - 13);
+    ctx.lineTo(cx - 12, cy);
+    ctx.lineTo(cx - 17, cy + 13);
+    ctx.lineTo(cx + 2, cy + 19);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#8C96A6';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Amber leading-edge stripes
+    ctx.strokeStyle = '#D98A2B';
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.moveTo(cx + 18, cy - 4);
+    ctx.lineTo(cx + 3, cy - 15);
+    ctx.moveTo(cx + 18, cy + 4);
+    ctx.lineTo(cx + 3, cy + 15);
+    ctx.stroke();
+
+    // Recessed reactor aperture
+    ctx.fillStyle = '#0A0C10';
+    ctx.beginPath();
+    ctx.arc(cx - 1, cy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#D98A2B';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  });
+
+  // 4C. PLAYER (ENGINEER): Heavy Industrial Support Rig (104x104)
+  createCanvasTexture(scene, 'player-core-engineer', 104, 104, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    const shadow = ctx.createRadialGradient(cx, cy + 3, 10, cx, cy + 3, 40);
+    shadow.addColorStop(0, 'rgba(0, 0, 0, 0.7)');
+    shadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = shadow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Side utility pylons / drone docking bays
+    ctx.fillStyle = '#191D25';
+    ctx.strokeStyle = '#8B64C7';
+    ctx.lineWidth = 1.5;
+    drawChamferedRect(ctx, cx - 14, cy - 25, 28, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+    drawChamferedRect(ctx, cx - 14, cy + 17, 28, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Heavy wide armored chassis
+    const rigGrad = ctx.createLinearGradient(cx - 22, cy - 20, cx + 22, cy + 20);
+    rigGrad.addColorStop(0, '#2F3746');
+    rigGrad.addColorStop(1, '#14171E');
+    ctx.fillStyle = rigGrad;
+    drawChamferedRect(ctx, cx - 21, cy - 19, 42, 38, 7);
+    ctx.fill();
+    ctx.strokeStyle = '#7B8698';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Controlled violet conduit trim
+    ctx.strokeStyle = '#8B64C7';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 16, cy - 12);
+    ctx.lineTo(cx + 16, cy - 12);
+    ctx.moveTo(cx - 16, cy + 12);
+    ctx.lineTo(cx + 16, cy + 12);
+    ctx.stroke();
+
+    drawRivet(ctx, cx - 15, cy - 15, 1.1);
+    drawRivet(ctx, cx + 15, cy - 15, 1.1);
+    drawRivet(ctx, cx - 15, cy + 15, 1.1);
+    drawRivet(ctx, cx + 15, cy + 15, 1.1);
+
+    // Central reactor ring
+    ctx.fillStyle = '#0A0C10';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 9.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#AD8AE4';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  });
+
   // 5. PLAYER: Animated Reactor Core Rotor (36x36)
   createCanvasTexture(scene, 'player-reactor-core', 36, 36, (ctx, w, h) => {
     const cx = w / 2;
@@ -396,8 +514,8 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     ctx.fill();
   });
 
-  // 6. PLAYER: Visible Twin-Barrel Rail Autocannon Assembly (88x44, points right at angle 0)
-  createCanvasTexture(scene, 'player-turret', 88, 44, (ctx, w, h) => {
+  // 6A. PLAYER (VANGUARD): Twin-Barrel Rail Autocannon Assembly (88x44)
+  createCanvasTexture(scene, 'player-turret-vanguard', 88, 44, (ctx, w, h) => {
     const cx = w / 2;
     const cy = h / 2;
 
@@ -432,6 +550,90 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     // Warm ivory aiming index mark
     ctx.fillStyle = '#EDE8DC';
     ctx.fillRect(cx - 3, cy - 1.2, 6, 2.4);
+  });
+
+  // 6B. PLAYER (STRIKER): Rapid Rotary-Breech Barrel Assembly (88x44)
+  createCanvasTexture(scene, 'player-turret-striker', 88, 44, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    ctx.fillStyle = '#1B2029';
+    ctx.strokeStyle = '#D98A2B';
+    ctx.lineWidth = 1.4;
+    drawChamferedRect(ctx, cx - 6, cy - 7, 16, 14, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Long slender high-velocity lance barrel
+    ctx.fillStyle = '#2B3340';
+    ctx.strokeStyle = '#EDE8DC';
+    ctx.lineWidth = 1;
+    ctx.fillRect(cx + 8, cy - 2.6, 26, 5.2);
+    ctx.strokeRect(cx + 8, cy - 2.6, 26, 5.2);
+
+    // Side heat-shroud rails
+    ctx.fillStyle = '#D98A2B';
+    ctx.fillRect(cx + 10, cy - 5.5, 13, 1.8);
+    ctx.fillRect(cx + 10, cy + 3.7, 13, 1.8);
+  });
+
+  // 6C. PLAYER (ENGINEER): Heavy Siege Bore & Stabilizer Turret (88x44)
+  createCanvasTexture(scene, 'player-turret-engineer', 88, 44, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    ctx.fillStyle = '#1A1E28';
+    ctx.strokeStyle = '#8B64C7';
+    ctx.lineWidth = 1.6;
+    drawChamferedRect(ctx, cx - 10, cy - 10, 22, 20, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Heavy wide main cannon bore
+    ctx.fillStyle = '#2D3544';
+    ctx.strokeStyle = '#8C96A6';
+    ctx.lineWidth = 1.3;
+    ctx.fillRect(cx + 10, cy - 4.5, 19, 9);
+    ctx.strokeRect(cx + 10, cy - 4.5, 19, 9);
+
+    // Violet capacitor coil core
+    ctx.fillStyle = '#AD8AE4';
+    ctx.fillRect(cx + 12, cy - 1.5, 15, 3);
+    ctx.fillStyle = '#EDE8DC';
+    ctx.fillRect(cx - 4, cy - 1.5, 7, 3);
+  });
+
+  // 6D. ENGINEER ORBITAL ATTACK DRONE (44x44, oriented right)
+  createCanvasTexture(scene, 'engineer-drone', 44, 44, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 18);
+    glow.addColorStop(0, 'rgba(139, 100, 199, 0.45)');
+    glow.addColorStop(1, 'rgba(77, 154, 155, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = '#1E242E';
+    ctx.strokeStyle = '#AD8AE4';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + 12, cy);
+    ctx.lineTo(cx - 5, cy - 9);
+    ctx.lineTo(cx - 10, cy);
+    ctx.lineTo(cx - 5, cy + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Mini front gun emitter
+    ctx.fillStyle = '#72B9B8';
+    ctx.fillRect(cx + 5, cy - 1.5, 9, 3);
+
+    ctx.fillStyle = '#EDE8DC';
+    ctx.beginPath();
+    ctx.arc(cx - 1, cy, 2.8, 0, Math.PI * 2);
+    ctx.fill();
   });
 
   // 7. Projectile: Tungsten-Teal Kinetic Lance (56x20, points right)

@@ -8,19 +8,30 @@ import {
   PALETTE,
   PLAYER_PHYSICS,
 } from '../config/constants';
+import { getChassisSkinById, getReactorEffectById } from '../config/cosmetics';
+import { OPERATOR_BY_ID } from '../config/operators';
 import { applyUpgradeToStats, rollUpgradeChoices } from '../config/upgrades';
 import { gameEvents } from '../events/gameEvents';
+import {
+  recordLiveAchievementProgress,
+  recordRunCompletionAchievements,
+} from '../storage/achievements';
 import { updatePersonalBest } from '../storage/bestRecord';
 import { loadPlayerProfile } from '../storage/profile';
 import { loadVisualSettings } from '../storage/settings';
 import { calculateRunScore } from '../utils/format';
+import { evaluateRunRank } from '../utils/ranking';
 import type {
+  AchievementId,
+  ChassisSkinId,
   EnemyArchetypeConfig,
   EnemyKind,
   GameScreen,
   HudAnnouncement,
   HudSnapshot,
+  OperatorId,
   PlayerStats,
+  ReactorEffectId,
   UpgradeId,
   VisualSettings,
 } from '../types';
@@ -83,6 +94,7 @@ export class GameScene extends Phaser.Scene {
   private playerReactorCore!: Phaser.GameObjects.Image;
   private playerTurret!: Phaser.GameObjects.Image;
   private playerPoolLight!: Phaser.GameObjects.Image;
+  private engineerDrone!: Phaser.GameObjects.Image;
   private targetReticle!: Phaser.GameObjects.Image;
   private manualAimReticle!: Phaser.GameObjects.Image;
   private enemies!: Phaser.Physics.Arcade.Group;
@@ -105,6 +117,9 @@ export class GameScene extends Phaser.Scene {
     right: Phaser.Input.Keyboard.Key;
   };
   private spaceKey?: Phaser.Input.Keyboard.Key;
+  private abilityKeyE?: Phaser.Input.Keyboard.Key;
+  private abilityKeyShift?: Phaser.Input.Keyboard.Key;
+  private rightMouseWasDown = false;
   private manualAimAngle = 0;
   private pointerAimActive = false;
   private touchMoveVec = { x: 0, y: 0 };
@@ -112,6 +127,9 @@ export class GameScene extends Phaser.Scene {
   private touchAimAngle: number | undefined;
 
   // Gameplay state
+  private operatorId: OperatorId = loadPlayerProfile().selectedOperator;
+  private chassisSkin: ChassisSkinId = loadPlayerProfile().chassisSkin;
+  private reactorEffect: ReactorEffectId = loadPlayerProfile().reactorEffect;
   private stats: PlayerStats = { ...INITIAL_PLAYER_STATS };
   private acquiredUpgrades: Partial<Record<UpgradeId, number>> = {};
   private xp = 0;
@@ -126,6 +144,14 @@ export class GameScene extends Phaser.Scene {
   private spawnTimerMs = 0;
   private eliteSpawnTimerMs = 36000;
   private fireCooldownMs = 0;
+  private abilityCooldownMs = 0;
+  private abilityActiveMs = 0;
+  private dashDirX = 1;
+  private dashDirY = 0;
+  private dashHitEnemies = new Set<EnemyEntity>();
+  private droneOrbitAngle = 0;
+  private droneFireCooldownMs = 0;
+  private runUnlockedAchievements = new Set<AchievementId>();
   private invulnerableUntilMs = 0;
   private hudEmitAccumulatorMs = 0;
   private menuCameraAngle = 0;
@@ -334,7 +360,7 @@ export class GameScene extends Phaser.Scene {
       .setScale(8.5)
       .setAlpha(0.11);
 
-    this.player = this.physics.add.sprite(cx, cy, 'player-core').setDepth(20);
+    this.player = this.physics.add.sprite(cx, cy, 'player-core-vanguard').setDepth(20);
     this.player.setCollideWorldBounds(true);
 
     const playerBody = this.player.body as Phaser.Physics.Arcade.Body;
@@ -345,7 +371,11 @@ export class GameScene extends Phaser.Scene {
     );
 
     this.playerReactorCore = this.add.image(cx, cy, 'player-reactor-core').setDepth(21);
-    this.playerTurret = this.add.image(cx, cy, 'player-turret').setDepth(22);
+    this.playerTurret = this.add.image(cx, cy, 'player-turret-vanguard').setDepth(22);
+    this.engineerDrone = this.add
+      .image(cx, cy, 'engineer-drone')
+      .setDepth(23)
+      .setVisible(false);
 
     this.targetReticle = this.add
       .image(cx, cy, 'target-reticle')
@@ -412,6 +442,10 @@ export class GameScene extends Phaser.Scene {
       right: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D, false),
     };
     this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE, false);
+    this.abilityKeyE = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E, false);
+    this.abilityKeyShift = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT, false);
+
+    this.input.mouse?.disableContextMenu();
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       if (!pointer.wasTouch) {
@@ -494,6 +528,17 @@ export class GameScene extends Phaser.Scene {
       gameEvents.on('cmd:callsign', (nextCallsign) => {
         this.callsign = nextCallsign;
       }),
+      gameEvents.on('cmd:operator', (nextOperatorId) => {
+        this.operatorId = nextOperatorId;
+      }),
+      gameEvents.on('cmd:cosmetics', ({ chassisSkin, reactorEffect }) => {
+        this.chassisSkin = chassisSkin;
+        this.reactorEffect = reactorEffect;
+        this.applyOperatorVisuals();
+      }),
+      gameEvents.on('cmd:ability', () => {
+        this.activateOperatorAbility();
+      }),
       gameEvents.on('cmd:touch-move', (vec) => {
         this.touchMoveVec = vec;
       }),
@@ -533,6 +578,7 @@ export class GameScene extends Phaser.Scene {
     this.lockedTarget = null;
     this.targetReticle.setVisible(false);
     this.manualAimReticle.setVisible(false);
+    this.engineerDrone.setVisible(false);
     this.damageFlashOverlay.setAlpha(0);
     this.touchMoveVec = { x: 0, y: 0 };
     this.touchFireActive = false;
@@ -551,6 +597,7 @@ export class GameScene extends Phaser.Scene {
     this.playerReactorCore.setVisible(false);
     this.playerTurret.setVisible(false);
     this.playerPoolLight.setVisible(false);
+    this.engineerDrone.setVisible(false);
     this.player.setVelocity(0, 0);
     this.cameras.main.stopFollow();
     this.cameras.main.centerOn(ARENA.width / 2, ARENA.height / 2);
@@ -566,8 +613,15 @@ export class GameScene extends Phaser.Scene {
     this.resetKeyStates();
     this.setAmbientVisible(false);
 
-    // Reset stats and run progression
-    this.stats = { ...INITIAL_PLAYER_STATS };
+    const profile = loadPlayerProfile();
+    this.callsign = profile.callsign;
+    this.operatorId = profile.selectedOperator;
+    this.chassisSkin = profile.chassisSkin;
+    this.reactorEffect = profile.reactorEffect;
+    const op = OPERATOR_BY_ID[this.operatorId];
+
+    // Reset stats and run progression from selected operator
+    this.stats = { ...op.stats };
     this.acquiredUpgrades = {};
     this.xp = 0;
     this.level = 1;
@@ -580,6 +634,12 @@ export class GameScene extends Phaser.Scene {
     this.spawnTimerMs = 550; // Quick, approachable initial engagement
     this.eliteSpawnTimerMs = 42000;
     this.fireCooldownMs = 0;
+    this.abilityCooldownMs = 0;
+    this.abilityActiveMs = 0;
+    this.dashHitEnemies.clear();
+    this.droneOrbitAngle = 0;
+    this.droneFireCooldownMs = 0;
+    this.runUnlockedAchievements.clear();
     this.invulnerableUntilMs = 0;
     this.hudEmitAccumulatorMs = 0;
     this.turretRecoilOffset = 0;
@@ -587,7 +647,6 @@ export class GameScene extends Phaser.Scene {
     this.hasMoved = false;
     this.hasFired = false;
     this.hasCollectedXp = false;
-    this.callsign = loadPlayerProfile().callsign;
 
     soundEngine.setMusicEnabled(this.visualSettings.musicEnabled);
     soundEngine.setAmbientActive(true);
@@ -600,7 +659,6 @@ export class GameScene extends Phaser.Scene {
     this.player.setScale(1);
     this.player.setRotation(0);
     this.player.setVisible(true);
-    this.player.clearTint();
 
     this.playerReactorCore.setPosition(cx, cy);
     this.playerReactorCore.setVisible(true);
@@ -611,12 +669,15 @@ export class GameScene extends Phaser.Scene {
     this.playerTurret.setPosition(cx, cy);
     this.playerTurret.setRotation(0);
     this.playerTurret.setVisible(true);
+    this.engineerDrone.setVisible(false);
+
+    this.applyOperatorVisuals();
 
     this.cameras.main.centerOn(cx, cy);
     this.cameras.main.startFollow(this.player, true, 0.14, 0.14);
 
     // Restrained reactor activation pulse ring
-    this.spawnRingPulse(cx, cy, PALETTE.amberMain, 20, 125, 340);
+    this.spawnRingPulse(cx, cy, this.getReactorAccentColor(), 20, 125, 340);
 
     // Spawn a small welcoming vanguard outside camera edges so action begins promptly
     for (let i = 0; i < 3; i += 1) {
@@ -624,8 +685,43 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.runState = 'PLAYING';
-    this.emitAnnouncement('WAVE 01 // SECTOR ACTIVE', 'Perimeter defence engaged', 'teal');
+    this.processAchievementResult(recordLiveAchievementProgress({ runStarted: true }));
+    this.emitAnnouncement(
+      `WAVE 01 // ${op.name.toUpperCase()} DEPLOYED`,
+      `${op.abilityName} ready [Shift / E / RMB]`,
+      'teal',
+    );
     this.emitHudSnapshot(true);
+  }
+
+  private getReactorAccentColor(): number {
+    const effect = getReactorEffectById(this.reactorEffect);
+    return effect.tintNum ?? OPERATOR_BY_ID[this.operatorId].accentNum;
+  }
+
+  private applyOperatorVisuals(): void {
+    const op = OPERATOR_BY_ID[this.operatorId];
+    this.player.setTexture(op.chassisTexture);
+    this.playerTurret.setTexture(op.turretTexture);
+
+    const skin = getChassisSkinById(this.chassisSkin);
+    if (skin.tintNum !== null) {
+      this.player.setTint(skin.tintNum);
+    } else {
+      this.player.clearTint();
+    }
+
+    const reactorTint = this.getReactorAccentColor();
+    this.playerReactorCore.setTint(reactorTint);
+    this.playerPoolLight.setTint(reactorTint);
+  }
+
+  private processAchievementResult(res: { newlyUnlocked: AchievementId[] }): void {
+    for (const id of res.newlyUnlocked) {
+      this.runUnlockedAchievements.add(id);
+      soundEngine.playAchievementUnlock();
+      gameEvents.emit('game:achievement', id);
+    }
   }
 
   private pauseRun(): void {
@@ -652,6 +748,8 @@ export class GameScene extends Phaser.Scene {
     this.xp -= this.xpToNext;
     this.level += 1;
     this.xpToNext = getXpRequiredForLevel(this.level);
+
+    this.processAchievementResult(recordLiveAchievementProgress({ level: this.level }));
 
     soundEngine.playLevelUp();
     this.spawnRingPulse(this.player.x, this.player.y, PALETTE.violetMain, 22, 195, 420);
@@ -719,6 +817,7 @@ export class GameScene extends Phaser.Scene {
     this.playerReactorCore.setVisible(false);
     this.playerTurret.setVisible(false);
     this.playerPoolLight.setVisible(false);
+    this.engineerDrone.setVisible(false);
     this.targetReticle.setVisible(false);
     this.manualAimReticle.setVisible(false);
     this.worldHudGraphics.clear();
@@ -726,30 +825,58 @@ export class GameScene extends Phaser.Scene {
     const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
     const wave = this.getCurrentWave();
     const score = calculateRunScore(elapsedSeconds, this.kills, this.level) + this.elitesDefeated * 150;
-    const { isNewBestTime, isNewBestKills, isNewBestScore, isNewBestWave } = updatePersonalBest(
+    const {
+      isNewBestTime,
+      isNewBestKills,
+      isNewBestScore,
+      isNewBestWave,
+      isNewOperatorBestScore,
+    } = updatePersonalBest(
       elapsedSeconds,
       this.kills,
       this.level,
       wave,
       score,
+      this.operatorId,
     );
+
+    this.processAchievementResult(
+      recordRunCompletionAchievements({
+        operatorId: this.operatorId,
+        wave,
+        level: this.level,
+        elapsedSeconds,
+      }),
+    );
+
+    const rank = evaluateRunRank({
+      score,
+      wave,
+      kills: this.kills,
+      elapsedSeconds,
+      elitesDefeated: this.elitesDefeated,
+    });
 
     this.physics.world.pause();
     this.resetKeyStates();
 
     gameEvents.emit('game:over', {
       callsign: this.callsign,
+      operatorId: this.operatorId,
       elapsedSeconds,
       kills: this.kills,
       elitesDefeated: this.elitesDefeated,
       level: this.level,
       wave,
       score,
+      rank,
+      newlyUnlockedAchievements: Array.from(this.runUnlockedAchievements),
       upgrades: { ...this.acquiredUpgrades },
       isNewBestTime,
       isNewBestKills,
       isNewBestScore,
       isNewBestWave,
+      isNewOperatorBestScore,
     });
   }
 
@@ -771,7 +898,9 @@ export class GameScene extends Phaser.Scene {
 
     this.updateEnvironmentAnimations(delta, this.simTimeMs);
     this.updateWaveProgression(delta);
+    this.updateOperatorAbilityInput();
     this.updatePlayerMovement(delta);
+    this.updateOperatorAbility(delta);
     this.updatePlayerRegenAndShield(delta);
     this.updateEnemySpawning(delta);
     this.updateEnemies(delta);
@@ -825,8 +954,198 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private updateOperatorAbilityInput(): void {
+    const ePressed = Boolean(this.abilityKeyE && Phaser.Input.Keyboard.JustDown(this.abilityKeyE));
+    const shiftPressed = Boolean(
+      this.abilityKeyShift && Phaser.Input.Keyboard.JustDown(this.abilityKeyShift),
+    );
+    const pointer = this.input.activePointer;
+    const rightDown = Boolean(pointer && !pointer.wasTouch && pointer.rightButtonDown());
+    const rightJustPressed = rightDown && !this.rightMouseWasDown;
+    this.rightMouseWasDown = rightDown;
+
+    if (ePressed || shiftPressed || rightJustPressed) {
+      this.activateOperatorAbility();
+    }
+  }
+
+  private activateOperatorAbility(): void {
+    if (this.runState !== 'PLAYING') return;
+    if (this.abilityCooldownMs > 0) return;
+
+    const op = OPERATOR_BY_ID[this.operatorId];
+    this.abilityCooldownMs = op.abilityCooldownMs;
+    this.abilityActiveMs = op.abilityDurationMs;
+
+    if (this.operatorId === 'vanguard') {
+      this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + 10);
+      soundEngine.playAbility('shield');
+      this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 18, 95, 320);
+      this.glowEmitter.setParticleTint(PALETTE.cyanCore);
+      this.glowEmitter.explode(8, this.player.x, this.player.y);
+      this.emitAnnouncement('ENERGY SHIELD ACTIVE', 'Contact damage absorbed · +10 Hull', 'teal');
+    } else if (this.operatorId === 'striker') {
+      let mx = 0;
+      let my = 0;
+      if (this.cursors?.left.isDown || this.wasd?.left.isDown) mx -= 1;
+      if (this.cursors?.right.isDown || this.wasd?.right.isDown) mx += 1;
+      if (this.cursors?.up.isDown || this.wasd?.up.isDown) my -= 1;
+      if (this.cursors?.down.isDown || this.wasd?.down.isDown) my += 1;
+      if (mx === 0 && my === 0 && (this.touchMoveVec.x !== 0 || this.touchMoveVec.y !== 0)) {
+        mx = this.touchMoveVec.x;
+        my = this.touchMoveVec.y;
+      }
+
+      if (Math.hypot(mx, my) > 0.1) {
+        const len = Math.hypot(mx, my);
+        this.dashDirX = mx / len;
+        this.dashDirY = my / len;
+      } else {
+        this.dashDirX = Math.cos(this.manualAimAngle);
+        this.dashDirY = Math.sin(this.manualAimAngle);
+      }
+
+      this.dashHitEnemies.clear();
+      this.invulnerableUntilMs = Math.max(this.invulnerableUntilMs, this.simTimeMs + 340);
+      soundEngine.playAbility('dash');
+      this.spawnRingPulse(this.player.x, this.player.y, PALETTE.amberMain, 16, 78, 220);
+      this.sparkEmitter.setParticleTint(PALETTE.amberCore);
+      this.sparkEmitter.explode(10, this.player.x, this.player.y);
+    } else {
+      // Engineer Attack Drone
+      this.droneOrbitAngle = 0;
+      this.droneFireCooldownMs = 0;
+      this.engineerDrone.setPosition(this.player.x + 74, this.player.y);
+      this.engineerDrone.setVisible(true);
+      soundEngine.playAbility('drone');
+      this.spawnRingPulse(this.player.x, this.player.y, PALETTE.violetMain, 16, 92, 300);
+      this.emitAnnouncement('ATTACK DRONE DEPLOYED', 'Autonomous orbital turret online', 'violet');
+    }
+
+    this.emitHudSnapshot(true);
+  }
+
+  private updateOperatorAbility(delta: number): void {
+    const dt = delta / 1000;
+    if (this.abilityCooldownMs > 0) {
+      this.abilityCooldownMs = Math.max(0, this.abilityCooldownMs - delta);
+    }
+
+    if (this.abilityActiveMs <= 0) {
+      if (this.engineerDrone.visible) {
+        this.engineerDrone.setVisible(false);
+        this.spawnRingPulse(this.engineerDrone.x, this.engineerDrone.y, PALETTE.violetMain, 8, 36, 180);
+      }
+      return;
+    }
+
+    this.abilityActiveMs = Math.max(0, this.abilityActiveMs - delta);
+
+    if (this.operatorId === 'striker') {
+      const dashSpeed = 760;
+      this.player.setVelocity(this.dashDirX * dashSpeed, this.dashDirY * dashSpeed);
+      this.player.rotation = Math.atan2(this.dashDirY, this.dashDirX);
+      if (!this.visualSettings.reducedMotion) {
+        this.sparkEmitter.setParticleTint(PALETTE.amberMain);
+        this.sparkEmitter.emitParticleAt(this.player.x, this.player.y, 1);
+      }
+
+      // Deal kinetic dash impact damage to enemies along dash path
+      const dashDamage = 44 + Math.round(this.stats.damage * 1.4);
+      const enemyList = this.enemies.getChildren() as EnemyEntity[];
+      for (let i = 0; i < enemyList.length; i += 1) {
+        const enemy = enemyList[i];
+        if (!enemy.active || this.dashHitEnemies.has(enemy)) continue;
+        const dist = Phaser.Math.Distance.Between(this.player.x, this.player.y, enemy.x, enemy.y);
+        if (dist <= 44) {
+          this.dashHitEnemies.add(enemy);
+          enemy.hp -= dashDamage;
+          enemy.setTintFill(0xede8dc);
+          enemy.hitFlashUntil = this.simTimeMs + 70;
+          enemy.hitScaleBoost = 0.18;
+          enemy.knockbackVx = this.dashDirX * 320;
+          enemy.knockbackVy = this.dashDirY * 320;
+          this.sparkEmitter.setParticleTint(PALETTE.amberCore);
+          this.sparkEmitter.explode(6, enemy.x, enemy.y);
+          if (this.visualSettings.showDamageNumbers) {
+            this.spawnDamageText(enemy.x, enemy.y - 16, dashDamage, enemy.hp <= 0);
+          }
+          if (enemy.hp <= 0) {
+            this.destroyEnemy(enemy);
+          } else {
+            soundEngine.playEnemyHit();
+          }
+        }
+      }
+    } else if (this.operatorId === 'engineer') {
+      this.droneOrbitAngle += dt * 2.35;
+      const orbitRadius = 74;
+      const dx = this.player.x + Math.cos(this.droneOrbitAngle) * orbitRadius;
+      const dy = this.player.y + Math.sin(this.droneOrbitAngle) * orbitRadius;
+      this.engineerDrone.setPosition(dx, dy);
+
+      // Find nearest enemy to drone within 360px
+      const enemyList = this.enemies.getChildren() as EnemyEntity[];
+      let best: EnemyEntity | null = null;
+      let bestDistSq = 360 * 360;
+      for (let i = 0; i < enemyList.length; i += 1) {
+        const enemy = enemyList[i];
+        if (!enemy.active) continue;
+        const ex = enemy.x - dx;
+        const ey = enemy.y - dy;
+        const dSq = ex * ex + ey * ey;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          best = enemy;
+        }
+      }
+
+      this.droneFireCooldownMs = Math.max(0, this.droneFireCooldownMs - delta);
+      if (best) {
+        const aimAngle = Phaser.Math.Angle.Between(dx, dy, best.x, best.y);
+        this.engineerDrone.rotation = Phaser.Math.Angle.RotateTo(
+          this.engineerDrone.rotation,
+          aimAngle,
+          0.35,
+        );
+        if (this.droneFireCooldownMs <= 0) {
+          this.droneFireCooldownMs = 320;
+          const bolt = this.projectiles.create(
+            dx + Math.cos(aimAngle) * 12,
+            dy + Math.sin(aimAngle) * 12,
+            'projectile-bolt',
+          ) as ProjectileEntity;
+          bolt.setDepth(16);
+          bolt.setRotation(aimAngle);
+          bolt.setScale(0.78);
+          bolt.setTint(PALETTE.violetCore);
+          const body = bolt.body as Phaser.Physics.Arcade.Body;
+          body.setCircle(6, bolt.width / 2 - 6, bolt.height / 2 - 6);
+          bolt.setVelocity(Math.cos(aimAngle) * 680, Math.sin(aimAngle) * 680);
+          bolt.damage = Math.max(12, Math.round(this.stats.damage * 0.72));
+          bolt.pierceLeft = 0;
+          bolt.bornAt = this.simTimeMs;
+          bolt.lifeMs = 850;
+          bolt.lastTrailAt = this.simTimeMs;
+          bolt.hitEnemies = new Set();
+          this.glowEmitter.setParticleTint(PALETTE.violetMain);
+          this.glowEmitter.emitParticleAt(dx, dy, 1);
+          soundEngine.playShoot();
+        }
+      } else {
+        this.engineerDrone.rotation = this.droneOrbitAngle + Math.PI / 2;
+      }
+
+      if (this.abilityActiveMs <= 0) {
+        this.engineerDrone.setVisible(false);
+        this.spawnRingPulse(dx, dy, PALETTE.violetMain, 8, 38, 180);
+      }
+    }
+  }
+
   private updatePlayerMovement(delta: number): void {
     const dt = delta / 1000;
+    const isDashing = this.operatorId === 'striker' && this.abilityActiveMs > 0;
     let moveX = 0;
     let moveY = 0;
 
@@ -842,34 +1161,36 @@ export class GameScene extends Phaser.Scene {
 
     const moving = Math.hypot(moveX, moveY) > 0.05;
 
-    if (moving) {
-      this.hasMoved = true;
-      const length = Math.hypot(moveX, moveY);
-      const nx = moveX / length;
-      const ny = moveY / length;
-      this.player.setVelocity(nx * this.stats.moveSpeed, ny * this.stats.moveSpeed);
+    if (!isDashing) {
+      if (moving) {
+        this.hasMoved = true;
+        const length = Math.hypot(moveX, moveY);
+        const nx = moveX / length;
+        const ny = moveY / length;
+        this.player.setVelocity(nx * this.stats.moveSpeed, ny * this.stats.moveSpeed);
 
-      // Mechanical chassis alignment & subtle tread drive pulse
-      const moveAngle = Math.atan2(ny, nx);
-      this.player.rotation = Phaser.Math.Angle.RotateTo(this.player.rotation, moveAngle, 0.12);
+        // Mechanical chassis alignment & subtle tread drive pulse
+        const moveAngle = Math.atan2(ny, nx);
+        this.player.rotation = Phaser.Math.Angle.RotateTo(this.player.rotation, moveAngle, 0.12);
 
-      if (!this.visualSettings.reducedMotion) {
-        const stride = 1 + Math.sin(this.simTimeMs * 0.022) * 0.025;
-        this.player.setScale(stride, 2 - stride);
+        if (!this.visualSettings.reducedMotion) {
+          const stride = 1 + Math.sin(this.simTimeMs * 0.022) * 0.025;
+          this.player.setScale(stride, 2 - stride);
 
-        // Restrained exhaust/thruster vent wake
-        this.thrusterTrailTimerMs -= delta;
-        if (this.thrusterTrailTimerMs <= 0) {
-          this.thrusterTrailTimerMs = 46;
-          this.smokeEmitter.setParticleTint(0x28303b);
-          this.smokeEmitter.emitParticleAt(this.player.x - nx * 16, this.player.y - ny * 16, 1);
-          this.trailEmitter.setParticleTint(PALETTE.cyanMain);
-          this.trailEmitter.emitParticleAt(this.player.x - nx * 14, this.player.y - ny * 14, 1);
+          // Restrained exhaust/thruster vent wake tinted by equipped Reactor Effect
+          this.thrusterTrailTimerMs -= delta;
+          if (this.thrusterTrailTimerMs <= 0) {
+            this.thrusterTrailTimerMs = 46;
+            this.smokeEmitter.setParticleTint(0x28303b);
+            this.smokeEmitter.emitParticleAt(this.player.x - nx * 16, this.player.y - ny * 16, 1);
+            this.trailEmitter.setParticleTint(this.getReactorAccentColor());
+            this.trailEmitter.emitParticleAt(this.player.x - nx * 14, this.player.y - ny * 14, 1);
+          }
         }
+      } else {
+        this.player.setVelocity(0, 0);
+        this.player.setScale(1, 1);
       }
-    } else {
-      this.player.setVelocity(0, 0);
-      this.player.setScale(1, 1);
     }
 
     // Animated internal reactor core rotor (spins faster under movement load)
@@ -933,6 +1254,7 @@ export class GameScene extends Phaser.Scene {
     const wave = this.getCurrentWave();
     if (wave > this.lastAnnouncedWave) {
       this.lastAnnouncedWave = wave;
+      this.processAchievementResult(recordLiveAchievementProgress({ wave }));
       const isMilestone = wave >= 2;
       soundEngine.playWaveAlert(isMilestone);
 
@@ -969,6 +1291,12 @@ export class GameScene extends Phaser.Scene {
         );
         this.eliteSpawnTimerMs = Math.max(22000, 38000 - wave * 2400);
       }
+    }
+
+    if (this.elapsedMs >= 300000 && !this.runUnlockedAchievements.has('five_minutes')) {
+      this.processAchievementResult(
+        recordLiveAchievementProgress({ elapsedSeconds: Math.floor(this.elapsedMs / 1000) }),
+      );
     }
   }
 
@@ -1412,6 +1740,12 @@ export class GameScene extends Phaser.Scene {
     if (isElite) {
       this.elitesDefeated += 1;
     }
+    this.processAchievementResult(
+      recordLiveAchievementProgress({
+        killsDelta: 1,
+        elitesDelta: isElite ? 1 : 0,
+      }),
+    );
 
     // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + restrained shockwave
     const smokeCount = this.visualSettings.reducedMotion ? 2 : isElite ? 12 : isHeavy ? 8 : 4;
@@ -1546,10 +1880,23 @@ export class GameScene extends Phaser.Scene {
 
   private handlePlayerHitEnemy(enemy: EnemyEntity): void {
     if (this.runState !== 'PLAYING' || !enemy.active) return;
+
+    // Vanguard active Energy Shield absorbs contact hits and repels attackers
+    if (this.operatorId === 'vanguard' && this.abilityActiveMs > 0) {
+      const pushAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, enemy.x, enemy.y);
+      enemy.knockbackVx = Math.cos(pushAngle) * 340;
+      enemy.knockbackVy = Math.sin(pushAngle) * 340;
+      this.glowEmitter.setParticleTint(PALETTE.cyanCore);
+      this.glowEmitter.emitParticleAt(enemy.x, enemy.y, 1);
+      return;
+    }
+
     if (this.simTimeMs < this.invulnerableUntilMs) return;
 
     this.invulnerableUntilMs = this.simTimeMs + PLAYER_PHYSICS.invulnerabilityMs;
-    this.stats.hp = Math.max(0, this.stats.hp - enemy.contactDamage);
+    const op = OPERATOR_BY_ID[this.operatorId];
+    const mitigatedDamage = Math.max(1, Math.round(enemy.contactDamage * (1 - op.armorReduction)));
+    this.stats.hp = Math.max(0, this.stats.hp - mitigatedDamage);
 
     // Push offending enemy away cleanly
     const angle = Phaser.Math.Angle.Between(this.player.x, this.player.y, enemy.x, enemy.y);
@@ -1586,6 +1933,15 @@ export class GameScene extends Phaser.Scene {
     // Subtle magnet field hint ring (quiet violet hairline)
     this.worldHudGraphics.lineStyle(1, PALETTE.violetMain, 0.11);
     this.worldHudGraphics.strokeCircle(px, py, this.stats.magnetRadius);
+
+    // Vanguard active Energy Shield reactive barrier visual
+    if (this.operatorId === 'vanguard' && this.abilityActiveMs > 0) {
+      const pulseR = 32 + Math.sin(this.simTimeMs * 0.015) * 2;
+      this.worldHudGraphics.lineStyle(2.4, PALETTE.cyanMain, 0.85);
+      this.worldHudGraphics.strokeCircle(px, py, pulseR);
+      this.worldHudGraphics.lineStyle(1.2, PALETTE.ivoryCore, 0.55);
+      this.worldHudGraphics.strokeCircle(px, py, pulseR + 4);
+    }
 
     // Invulnerability reactive armor shimmer ring
     if (this.simTimeMs < this.invulnerableUntilMs) {
@@ -1716,11 +2072,13 @@ export class GameScene extends Phaser.Scene {
   }
 
   private buildHudSnapshot(): HudSnapshot {
+    const op = OPERATOR_BY_ID[this.operatorId];
     const fireCooldownRatio =
       this.stats.fireRateMs > 0
         ? Math.max(0, Math.min(1, this.fireCooldownMs / this.stats.fireRateMs))
         : 0;
     return {
+      operatorId: this.operatorId,
       hp: Math.ceil(this.stats.hp),
       maxHp: this.stats.maxHp,
       xp: this.xp,
@@ -1732,6 +2090,11 @@ export class GameScene extends Phaser.Scene {
       wave: this.getCurrentWave(),
       combatMode: this.visualSettings.combatMode,
       fireCooldownRatio,
+      abilityName: op.abilityName,
+      abilityCooldownMs: Math.ceil(this.abilityCooldownMs),
+      abilityMaxCooldownMs: op.abilityCooldownMs,
+      abilityActiveMs: Math.ceil(this.abilityActiveMs),
+      abilityMaxActiveMs: op.abilityDurationMs,
       hasMoved: this.hasMoved,
       hasFired: this.hasFired,
       hasCollectedXp: this.hasCollectedXp,

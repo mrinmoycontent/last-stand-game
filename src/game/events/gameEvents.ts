@@ -1,6 +1,10 @@
 import type {
+  AchievementId,
+  ChassisSkinId,
   HudAnnouncement,
   HudSnapshot,
+  OperatorId,
+  ReactorEffectId,
   RunSummary,
   UpgradeChoice,
   UpgradeId,
@@ -12,6 +16,7 @@ export interface GameEventMap {
   'game:ready': void;
   'game:hud': HudSnapshot;
   'game:announcement': HudAnnouncement;
+  'game:achievement': AchievementId;
   'game:level-up': {
     level: number;
     choices: UpgradeChoice[];
@@ -30,6 +35,9 @@ export interface GameEventMap {
   'cmd:select-upgrade': UpgradeId;
   'cmd:settings': VisualSettings;
   'cmd:callsign': string;
+  'cmd:operator': OperatorId;
+  'cmd:cosmetics': { chassisSkin: ChassisSkinId; reactorEffect: ReactorEffectId };
+  'cmd:ability': void;
   'cmd:touch-move': { x: number; y: number };
   'cmd:touch-fire': { active: boolean; angle?: number };
 }

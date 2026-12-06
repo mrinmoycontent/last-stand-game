@@ -6,28 +6,46 @@ import { LevelUpModal } from './components/LevelUpModal';
 import { MainMenu } from './components/MainMenu';
 import { PauseModal } from './components/PauseModal';
 import { soundEngine } from './game/audio/SoundEngine';
-import { getXpRequiredForLevel, INITIAL_PLAYER_STATS } from './game/config/constants';
+import { getXpRequiredForLevel } from './game/config/constants';
+import { OPERATOR_BY_ID } from './game/config/operators';
 import { createLastStandGame } from './game/createGame';
 import { gameEvents } from './game/events/gameEvents';
+import { loadAchievementStore } from './game/storage/achievements';
 import { loadPersonalBest } from './game/storage/bestRecord';
-import { loadPlayerProfile, savePlayerCallsign, saveTutorialDismissed } from './game/storage/profile';
+import {
+  loadPlayerProfile,
+  saveEquippedCosmetics,
+  savePlayerCallsign,
+  saveSelectedOperator,
+  saveTutorialDismissed,
+} from './game/storage/profile';
 import { loadVisualSettings, saveVisualSettings } from './game/storage/settings';
 import type {
+  AchievementId,
+  AchievementStore,
+  ChassisSkinId,
   GameScreen,
   HudAnnouncement,
   HudSnapshot,
+  OperatorId,
   PersonalBest,
   PlayerProfile,
+  ReactorEffectId,
   RunSummary,
   UpgradeChoice,
   UpgradeId,
   VisualSettings,
 } from './game/types';
 
-function createInitialHud(combatMode: VisualSettings['combatMode']): HudSnapshot {
+function createInitialHud(
+  combatMode: VisualSettings['combatMode'],
+  operatorId: OperatorId,
+): HudSnapshot {
+  const op = OPERATOR_BY_ID[operatorId];
   return {
-    hp: INITIAL_PLAYER_STATS.hp,
-    maxHp: INITIAL_PLAYER_STATS.maxHp,
+    operatorId,
+    hp: op.stats.hp,
+    maxHp: op.stats.maxHp,
     xp: 0,
     xpToNext: getXpRequiredForLevel(1),
     level: 1,
@@ -37,6 +55,11 @@ function createInitialHud(combatMode: VisualSettings['combatMode']): HudSnapshot
     wave: 1,
     combatMode,
     fireCooldownRatio: 0,
+    abilityName: op.abilityName,
+    abilityCooldownMs: 0,
+    abilityMaxCooldownMs: op.abilityCooldownMs,
+    abilityActiveMs: 0,
+    abilityMaxActiveMs: op.abilityDurationMs,
     hasMoved: false,
     hasFired: false,
     hasCollectedXp: false,
@@ -52,9 +75,13 @@ export default function App() {
 
   const [visualSettings, setVisualSettings] = useState<VisualSettings>(() => loadVisualSettings());
   const [profile, setProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
+  const [achievements, setAchievements] = useState<AchievementStore>(() => loadAchievementStore());
   const [screen, setScreen] = useState<GameScreen>('MENU');
-  const [hud, setHud] = useState<HudSnapshot>(() => createInitialHud(loadVisualSettings().combatMode));
+  const [hud, setHud] = useState<HudSnapshot>(() =>
+    createInitialHud(loadVisualSettings().combatMode, loadPlayerProfile().selectedOperator),
+  );
   const [announcement, setAnnouncement] = useState<HudAnnouncement | null>(null);
+  const [achievementBanner, setAchievementBanner] = useState<AchievementId | null>(null);
   const [levelChoices, setLevelChoices] = useState<UpgradeChoice[]>([]);
   const [levelUpNumber, setLevelUpNumber] = useState<number>(2);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
@@ -71,7 +98,6 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
-  // Auto-clear wave/elite toast announcements cleanly
   useEffect(() => {
     if (!announcement) return;
     const timer = window.setTimeout(() => {
@@ -79,6 +105,14 @@ export default function App() {
     }, 3200);
     return () => window.clearTimeout(timer);
   }, [announcement]);
+
+  useEffect(() => {
+    if (!achievementBanner) return;
+    const timer = window.setTimeout(() => {
+      setAchievementBanner(null);
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [achievementBanner]);
 
   // Mount Phaser 3 engine once and subscribe to typed EventBus before boot
   useEffect(() => {
@@ -92,7 +126,8 @@ export default function App() {
         engineReadyRef.current = true;
         if (pendingStartRef.current) {
           pendingStartRef.current = false;
-          setHud(createInitialHud(loadVisualSettings().combatMode));
+          const p = loadPlayerProfile();
+          setHud(createInitialHud(loadVisualSettings().combatMode, p.selectedOperator));
           setRunSummary(null);
           setAnnouncement(null);
           setScreen('PLAYING');
@@ -102,13 +137,19 @@ export default function App() {
       gameEvents.on('game:menu', () => {
         setScreen('MENU');
         setAnnouncement(null);
+        setAchievementBanner(null);
         setBest(loadPersonalBest());
+        setAchievements(loadAchievementStore());
       }),
       gameEvents.on('game:hud', (snapshot) => {
         setHud(snapshot);
       }),
       gameEvents.on('game:announcement', (nextAnnouncement) => {
         setAnnouncement(nextAnnouncement);
+      }),
+      gameEvents.on('game:achievement', (achId) => {
+        setAchievementBanner(achId);
+        setAchievements(loadAchievementStore());
       }),
       gameEvents.on('game:paused', (snapshot) => {
         setHud(snapshot);
@@ -126,6 +167,7 @@ export default function App() {
         setRunSummary(summary);
         setAnnouncement(null);
         setBest(loadPersonalBest());
+        setAchievements(loadAchievementStore());
         setScreen('GAME_OVER');
       }),
     ];
@@ -171,12 +213,12 @@ export default function App() {
       pendingStartRef.current = true;
       return;
     }
-    setHud(createInitialHud(visualSettings.combatMode));
+    setHud(createInitialHud(visualSettings.combatMode, profile.selectedOperator));
     setRunSummary(null);
     setAnnouncement(null);
     setScreen('PLAYING');
     gameEvents.emit('cmd:start');
-  }, [visualSettings.combatMode]);
+  }, [visualSettings.combatMode, profile.selectedOperator]);
 
   const handlePause = useCallback(() => {
     gameEvents.emit('cmd:pause');
@@ -187,12 +229,12 @@ export default function App() {
   }, []);
 
   const handleRestart = useCallback(() => {
-    setHud(createInitialHud(visualSettings.combatMode));
+    setHud(createInitialHud(visualSettings.combatMode, profile.selectedOperator));
     setRunSummary(null);
     setAnnouncement(null);
     setScreen('PLAYING');
     gameEvents.emit('cmd:restart');
-  }, [visualSettings.combatMode]);
+  }, [visualSettings.combatMode, profile.selectedOperator]);
 
   const handleMainMenu = useCallback(() => {
     gameEvents.emit('cmd:menu');
@@ -241,11 +283,30 @@ export default function App() {
     });
   }, []);
 
+  const handleActivateAbility = useCallback(() => {
+    gameEvents.emit('cmd:ability');
+  }, []);
+
   const handleSaveCallsign = useCallback((raw: string) => {
     const updated = savePlayerCallsign(raw);
     setProfile(updated);
     gameEvents.emit('cmd:callsign', updated.callsign);
   }, []);
+
+  const handleSelectOperator = useCallback((operatorId: OperatorId) => {
+    const updated = saveSelectedOperator(operatorId);
+    setProfile(updated);
+    gameEvents.emit('cmd:operator', operatorId);
+  }, []);
+
+  const handleEquipCosmetics = useCallback(
+    (chassisSkin: ChassisSkinId, reactorEffect: ReactorEffectId) => {
+      const updated = saveEquippedCosmetics(chassisSkin, reactorEffect);
+      setProfile(updated);
+      gameEvents.emit('cmd:cosmetics', { chassisSkin, reactorEffect });
+    },
+    [],
+  );
 
   const handleDismissTutorial = useCallback(() => {
     setProfile(saveTutorialDismissed(true));
@@ -255,7 +316,6 @@ export default function App() {
     setProfile(saveTutorialDismissed(false));
   }, []);
 
-  // Global keyboard shortcuts for crisp arcade flow (Menu Enter is handled by MainMenu so submodals don't misfire)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -263,6 +323,12 @@ export default function App() {
       if (screen === 'PLAYING' && (event.key === 'Escape' || event.key === 'p' || event.key === 'P')) {
         event.preventDefault();
         handlePause();
+        return;
+      }
+
+      if (screen === 'PLAYING' && (event.key === 'e' || event.key === 'E' || event.key === 'Shift')) {
+        event.preventDefault();
+        handleActivateAbility();
         return;
       }
 
@@ -294,7 +360,16 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, levelChoices, handlePause, handleResume, handleSelectUpgrade, handleRestart]);
+  }, [
+    screen,
+    levelChoices,
+    handlePause,
+    handleResume,
+    handleSelectUpgrade,
+    handleActivateAbility,
+    handleStart,
+    handleRestart,
+  ]);
 
   return (
     <div
@@ -321,12 +396,14 @@ export default function App() {
           hud={hud}
           callsign={profile.callsign}
           announcement={announcement}
+          achievementBanner={achievementBanner}
           showTutorial={screen === 'PLAYING' && !profile.tutorialDismissed}
           touchControlsMode={visualSettings.touchControls}
           muted={muted}
           onPause={handlePause}
           onToggleMute={handleToggleMute}
           onToggleCombatMode={handleToggleCombatMode}
+          onActivateAbility={handleActivateAbility}
           onDismissTutorial={handleDismissTutorial}
         />
       )}
@@ -336,12 +413,15 @@ export default function App() {
         <MainMenu
           best={best}
           profile={profile}
+          achievements={achievements}
           muted={muted}
           volume={volume}
           isFullscreen={isFullscreen}
           visualSettings={visualSettings}
           onPlay={handleStart}
           onSaveCallsign={handleSaveCallsign}
+          onSelectOperator={handleSelectOperator}
+          onEquipCosmetics={handleEquipCosmetics}
           onResetTutorial={handleResetTutorial}
           onToggleMute={handleToggleMute}
           onVolumeChange={handleVolumeChange}
