@@ -1,0 +1,6 @@
+{
+  "name": "Last Stand",
+  "description": "A minimalist 2D top-down survival arcade game built with Phaser 3, featuring automatic targeting, progressive enemy waves, and level-up upgrades.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1200 @@
+import Phaser from 'phaser';
+import { soundEngine } from '../audio/SoundEngine';
+import {
+  ARENA,
+  ENEMY_ARCHETYPES,
+  getXpRequiredForLevel,
+  INITIAL_PLAYER_STATS,
+  PALETTE,
+  PLAYER_PHYSICS,
+} from '../config/constants';
+import { applyUpgradeToStats, rollUpgradeChoices } from '../config/upgrades';
+import { gameEvents } from '../events/gameEvents';
+import { updatePersonalBest } from '../storage/bestRecord';
+import type {
+  EnemyArchetypeConfig,
+  EnemyKind,
+  GameScreen,
+  HudSnapshot,
+  PlayerStats,
+  UpgradeId,
+} from '../types';
+
+interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
+  enemyKind: EnemyKind;
+  hp: number;
+  maxHp: number;
+  moveSpeed: number;
+  contactDamage: number;
+  xpValue: number;
+  largeOrb: boolean;
+  hitFlashUntil: number;
+  knockbackVx: number;
+  knockbackVy: number;
+}
+
+interface ProjectileEntity extends Phaser.Physics.Arcade.Sprite {
+  damage: number;
+  pierceLeft: number;
+  bornAt: number;
+  lifeMs: number;
+  hitEnemies: Set<EnemyEntity>;
+}
+
+interface XpOrbEntity extends Phaser.Physics.Arcade.Sprite {
+  xpValue: number;
+  isLarge: boolean;
+  magnetized: boolean;
+  magnetSpeed: number;
+  spawnTime: number;
+}
+
+interface AmbientDrifter {
+  sprite: Phaser.GameObjects.Image;
+  vx: number;
+  vy: number;
+  rotSpeed: number;
+}
+
+export class GameScene extends Phaser.Scene {
+  private runState: GameScreen = 'MENU';
+
+  // World visuals
+  private arenaFloor!: Phaser.GameObjects.TileSprite;
+  private arenaBorderGraphics!: Phaser.GameObjects.Graphics;
+  private worldHudGraphics!: Phaser.GameObjects.Graphics;
+  private ambientDrifters: AmbientDrifter[] = [];
+
+  // Entities & groups
+  private player!: Phaser.Physics.Arcade.Sprite;
+  private playerTurret!: Phaser.GameObjects.Image;
+  private targetReticle!: Phaser.GameObjects.Image;
+  private enemies!: Phaser.Physics.Arcade.Group;
+  private projectiles!: Phaser.Physics.Arcade.Group;
+  private xpOrbs!: Phaser.Physics.Arcade.Group;
+  private lockedTarget: EnemyEntity | null = null;
+
+  // Particle emitters (Phaser 3.60+ unified emitter API)
+  private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private glowEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+
+  // Input
+  private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
+  private wasd!: {
+    up: Phaser.Input.Keyboard.Key;
+    down: Phaser.Input.Keyboard.Key;
+    left: Phaser.Input.Keyboard.Key;
+    right: Phaser.Input.Keyboard.Key;
+  };
+
+  // Gameplay state
+  private stats: PlayerStats = { ...INITIAL_PLAYER_STATS };
+  private acquiredUpgrades: Partial<Record<UpgradeId, number>> = {};
+  private xp = 0;
+  private xpToNext = getXpRequiredForLevel(1);
+  private level = 1;
+  private kills = 0;
+  private elapsedMs = 0;
+  private simTimeMs = 0;
+  private spawnTimerMs = 0;
+  private fireCooldownMs = 0;
+  private invulnerableUntilMs = 0;
+  private hudEmitAccumulatorMs = 0;
+  private menuCameraAngle = 0;
+  private thrusterTrailTimerMs = 0;
+  private damageFlashOverlay!: Phaser.GameObjects.Rectangle;
+
+  // Unsubscribe handlers
+  private eventUnsubscribers: Array<() => void> = [];
+
+  constructor() {
+    super({ key: 'GameScene' });
+  }
+
+  create(): void {
+    this.cameras.main.setBackgroundColor(PALETTE.bgCss);
+    this.physics.world.setBounds(
+      ARENA.borderPadding,
+      ARENA.borderPadding,
+      ARENA.width - ARENA.borderPadding * 2,
+      ARENA.height - ARENA.borderPadding * 2,
+    );
+    this.cameras.main.setBounds(0, 0, ARENA.width, ARENA.height);
+
+    this.createArenaEnvironment();
+    this.createParticleSystems();
+    this.createEntityGroups();
+    this.createPlayerObjects();
+    this.createDamageOverlay();
+    this.setupKeyboardInput();
+    this.setupCollisions();
+    this.createAmbientBackdrop();
+    this.bindExternalEvents();
+
+    // Handle responsive window resizing cleanly
+    this.scale.on('resize', this.handleResize, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.cleanupScene, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.cleanupScene, this);
+
+    this.enterMenuMode();
+    gameEvents.emit('game:ready');
+  }
+
+  private createArenaEnvironment(): void {
+    this.arenaFloor = this.add
+      .tileSprite(ARENA.width / 2, ARENA.height / 2, ARENA.width, ARENA.height, 'arena-grid-tile')
+      .setDepth(0);
+
+    this.arenaBorderGraphics = this.add.graphics().setDepth(2);
+    const pad = ARENA.borderPadding;
+    const innerW = ARENA.width - pad * 2;
+    const innerH = ARENA.height - pad * 2;
+
+    // Subtle dark outer gutter outside playable perimeter
+    this.arenaBorderGraphics.fillStyle(0x0b0d10, 0.85);
+    this.arenaBorderGraphics.fillRect(0, 0, ARENA.width, pad);
+    this.arenaBorderGraphics.fillRect(0, ARENA.height - pad, ARENA.width, pad);
+    this.arenaBorderGraphics.fillRect(0, pad, pad, innerH);
+    this.arenaBorderGraphics.fillRect(ARENA.width - pad, pad, pad, innerH);
+
+    // Outer soft cyan glow border
+    this.arenaBorderGraphics.lineStyle(6, PALETTE.cyanMain, 0.14);
+    this.arenaBorderGraphics.strokeRect(pad, pad, innerW, innerH);
+
+    // Crisp inner cyan perimeter rail
+    this.arenaBorderGraphics.lineStyle(1.5, PALETTE.cyanMain, 0.55);
+    this.arenaBorderGraphics.strokeRect(pad, pad, innerW, innerH);
+
+    // Subtle center origin marker in the arena
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+    this.arenaBorderGraphics.lineStyle(1, 0xffffff, 0.06);
+    this.arenaBorderGraphics.strokeCircle(cx, cy, 120);
+    this.arenaBorderGraphics.strokeCircle(cx, cy, 280);
+
+    this.worldHudGraphics = this.add.graphics().setDepth(28);
+  }
+
+  private createParticleSystems(): void {
+    this.sparkEmitter = this.add
+      .particles(0, 0, 'particle-shard', {
+        emitting: false,
+        lifespan: { min: 180, max: 380 },
+        speed: { min: 70, max: 230 },
+        scale: { start: 0.9, end: 0 },
+        alpha: { start: 0.95, end: 0 },
+        rotate: { min: 0, max: 360 },
+        blendMode: 'ADD',
+      })
+      .setDepth(26);
+
+    this.glowEmitter = this.add
+      .particles(0, 0, 'particle-glow', {
+        emitting: false,
+        lifespan: { min: 160, max: 320 },
+        speed: { min: 20, max: 95 },
+        scale: { start: 1.0, end: 0.1 },
+        alpha: { start: 0.75, end: 0 },
+        blendMode: 'ADD',
+      })
+      .setDepth(15);
+  }
+
+  private createEntityGroups(): void {
+    this.enemies = this.physics.add.group({
+      runChildUpdate: false,
+    });
+
+    this.projectiles = this.physics.add.group({
+      runChildUpdate: false,
+    });
+
+    this.xpOrbs = this.physics.add.group({
+      runChildUpdate: false,
+    });
+  }
+
+  private createPlayerObjects(): void {
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+
+    this.player = this.physics.add.sprite(cx, cy, 'player-core').setDepth(20);
+    this.player.setCollideWorldBounds(true);
+
+    const playerBody = this.player.body as Phaser.Physics.Arcade.Body;
+    playerBody.setCircle(
+      PLAYER_PHYSICS.radius,
+      this.player.width / 2 - PLAYER_PHYSICS.radius,
+      this.player.height / 2 - PLAYER_PHYSICS.radius,
+    );
+
+    this.playerTurret = this.add.image(cx, cy, 'player-turret').setDepth(21);
+
+    this.targetReticle = this.add
+      .image(cx, cy, 'target-reticle')
+      .setDepth(19)
+      .setVisible(false)
+      .setAlpha(0.85);
+  }
+
+  private createDamageOverlay(): void {
+    this.damageFlashOverlay = this.add
+      .rectangle(0, 0, this.scale.width, this.scale.height, PALETTE.redMain, 0)
+      .setOrigin(0, 0)
+      .setScrollFactor(0)
+      .setDepth(50);
+  }
+
+  private createAmbientBackdrop(): void {
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+    const keys = ['enemy-stalker', 'xp-orb-small', 'xp-orb-large', 'enemy-rusher'];
+
+    for (let i = 0; i < 18; i += 1) {
+      const key = keys[i % keys.length];
+      const angle = (Math.PI * 2 * i) / 18;
+      const dist = 160 + (i % 4) * 140;
+      const sprite = this.add
+        .image(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, key)
+        .setDepth(4)
+        .setAlpha(0.22)
+        .setScale(0.75 + (i % 3) * 0.2);
+
+      this.ambientDrifters.push({
+        sprite,
+        vx: (Math.random() - 0.5) * 28,
+        vy: (Math.random() - 0.5) * 28,
+        rotSpeed: (Math.random() - 0.5) * 0.6,
+      });
+    }
+  }
+
+  private setAmbientVisible(visible: boolean): void {
+    for (const item of this.ambientDrifters) {
+      item.sprite.setVisible(visible);
+    }
+  }
+
+  private setupKeyboardInput(): void {
+    if (!this.input.keyboard) return;
+    this.cursors = this.input.keyboard.createCursorKeys();
+    this.wasd = {
+      up: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W, false),
+      down: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.S, false),
+      left: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A, false),
+      right: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D, false),
+    };
+  }
+
+  private resetKeyStates(): void {
+    if (!this.input.keyboard) return;
+    this.input.keyboard.resetKeys();
+  }
+
+  private setupCollisions(): void {
+    this.physics.add.overlap(
+      this.projectiles,
+      this.enemies,
+      (projObj, enemyObj) => {
+        this.handleProjectileHitEnemy(projObj as ProjectileEntity, enemyObj as EnemyEntity);
+      },
+      undefined,
+      this,
+    );
+
+    this.physics.add.overlap(
+      this.player,
+      this.enemies,
+      (_playerObj, enemyObj) => {
+        this.handlePlayerHitEnemy(enemyObj as EnemyEntity);
+      },
+      undefined,
+      this,
+    );
+  }
+
+  private bindExternalEvents(): void {
+    this.eventUnsubscribers.push(
+      gameEvents.on('cmd:start', () => {
+        soundEngine.unlock();
+        soundEngine.playUiClick();
+        this.startNewRun();
+      }),
+      gameEvents.on('cmd:restart', () => {
+        soundEngine.unlock();
+        soundEngine.playUiClick();
+        this.startNewRun();
+      }),
+      gameEvents.on('cmd:pause', () => {
+        if (this.runState === 'PLAYING') {
+          soundEngine.playUiClick();
+          this.pauseRun();
+        }
+      }),
+      gameEvents.on('cmd:resume', () => {
+        if (this.runState === 'PAUSED') {
+          soundEngine.playUiClick();
+          this.resumeRun();
+        }
+      }),
+      gameEvents.on('cmd:menu', () => {
+        soundEngine.playUiClick();
+        this.enterMenuMode();
+      }),
+      gameEvents.on('cmd:select-upgrade', (upgradeId) => {
+        if (this.runState === 'LEVEL_UP') {
+          soundEngine.playUiClick();
+          this.applySelectedUpgrade(upgradeId);
+        }
+      }),
+    );
+  }
+
+  private handleResize(gameSize: Phaser.Structs.Size): void {
+    if (!this.damageFlashOverlay || !this.damageFlashOverlay.scene) return;
+    this.damageFlashOverlay.setSize(gameSize.width, gameSize.height);
+  }
+
+  private cleanupScene(): void {
+    for (const unsub of this.eventUnsubscribers) {
+      unsub();
+    }
+    this.eventUnsubscribers = [];
+    this.scale?.off('resize', this.handleResize, this);
+  }
+
+  private clearActiveEntities(): void {
+    this.enemies.clear(true, true);
+    this.projectiles.clear(true, true);
+    this.xpOrbs.clear(true, true);
+    this.worldHudGraphics.clear();
+    this.lockedTarget = null;
+    this.targetReticle.setVisible(false);
+    this.damageFlashOverlay.setAlpha(0);
+  }
+
+  private enterMenuMode(): void {
+    this.physics.world.resume();
+    this.tweens.resumeAll();
+    this.clearActiveEntities();
+    this.resetKeyStates();
+
+    this.runState = 'MENU';
+    this.player.setVisible(false);
+    this.playerTurret.setVisible(false);
+    this.player.setVelocity(0, 0);
+    this.cameras.main.stopFollow();
+    this.cameras.main.centerOn(ARENA.width / 2, ARENA.height / 2);
+    this.setAmbientVisible(true);
+
+    gameEvents.emit('game:menu');
+  }
+
+  private startNewRun(): void {
+    this.physics.world.resume();
+    this.tweens.resumeAll();
+    this.clearActiveEntities();
+    this.resetKeyStates();
+    this.setAmbientVisible(false);
+
+    // Reset stats and run progression
+    this.stats = { ...INITIAL_PLAYER_STATS };
+    this.acquiredUpgrades = {};
+    this.xp = 0;
+    this.level = 1;
+    this.xpToNext = getXpRequiredForLevel(1);
+    this.kills = 0;
+    this.elapsedMs = 0;
+    this.simTimeMs = 0;
+    this.spawnTimerMs = 450; // Quick initial engagement
+    this.fireCooldownMs = 0;
+    this.invulnerableUntilMs = 0;
+    this.hudEmitAccumulatorMs = 0;
+
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+    this.player.setPosition(cx, cy);
+    this.player.setVelocity(0, 0);
+    this.player.setAlpha(1);
+    this.player.setScale(1);
+    this.player.setVisible(true);
+    this.player.clearTint();
+
+    this.playerTurret.setPosition(cx, cy);
+    this.playerTurret.setRotation(0);
+    this.playerTurret.setVisible(true);
+
+    this.cameras.main.centerOn(cx, cy);
+    this.cameras.main.startFollow(this.player, true, 0.14, 0.14);
+
+    // Subtle start pulse ring
+    this.spawnRingPulse(cx, cy, PALETTE.cyanMain, 20, 120, 320);
+
+    // Spawn a small welcoming vanguard outside camera edges so action begins promptly
+    for (let i = 0; i < 3; i += 1) {
+      this.spawnEnemy('stalker');
+    }
+
+    this.runState = 'PLAYING';
+    this.emitHudSnapshot(true);
+  }
+
+  private pauseRun(): void {
+    this.runState = 'PAUSED';
+    this.physics.world.pause();
+    this.tweens.pauseAll();
+    this.resetKeyStates();
+    gameEvents.emit('game:paused', this.buildHudSnapshot());
+  }
+
+  private resumeRun(): void {
+    this.runState = 'PLAYING';
+    this.physics.world.resume();
+    this.tweens.resumeAll();
+    this.resetKeyStates();
+    gameEvents.emit('game:resumed');
+    this.emitHudSnapshot(true);
+  }
+
+  private triggerLevelUp(): void {
+    this.xp -= this.xpToNext;
+    this.level += 1;
+    this.xpToNext = getXpRequiredForLevel(this.level);
+
+    soundEngine.playLevelUp();
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.violetMain, 22, 195, 420);
+
+    this.runState = 'LEVEL_UP';
+    this.physics.world.pause();
+    this.tweens.pauseAll();
+    this.resetKeyStates();
+
+    const choices = rollUpgradeChoices(this.acquiredUpgrades, 3);
+    this.emitHudSnapshot(true);
+    gameEvents.emit('game:level-up', {
+      level: this.level,
+      choices,
+    });
+  }
+
+  private applySelectedUpgrade(upgradeId: UpgradeId): void {
+    const current = this.acquiredUpgrades[upgradeId] ?? 0;
+    this.acquiredUpgrades[upgradeId] = current + 1;
+    this.stats = applyUpgradeToStats(this.stats, upgradeId);
+
+    this.physics.world.resume();
+    this.tweens.resumeAll();
+    this.resetKeyStates();
+
+    // Visual confirmation burst around player
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 18, 110, 280);
+
+    // If excess XP triggers another level immediately, chain cleanly
+    if (this.xp >= this.xpToNext) {
+      this.triggerLevelUp();
+      return;
+    }
+
+    this.runState = 'PLAYING';
+    gameEvents.emit('game:resumed');
+    this.emitHudSnapshot(true);
+  }
+
+  private triggerGameOver(): void {
+    if (this.runState === 'GAME_OVER') return;
+    this.runState = 'GAME_OVER';
+
+    soundEngine.playGameOver();
+    this.cameras.main.shake(260, 0.01);
+
+    // Dramatic cyan shatter effect at player position
+    this.sparkEmitter.setParticleTint(PALETTE.cyanMain);
+    this.sparkEmitter.explode(28, this.player.x, this.player.y);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 14, 160, 420);
+
+    this.player.setVisible(false);
+    this.playerTurret.setVisible(false);
+    this.targetReticle.setVisible(false);
+    this.worldHudGraphics.clear();
+
+    const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
+    const wave = this.getCurrentWave();
+    const { isNewBestTime, isNewBestKills } = updatePersonalBest(
+      elapsedSeconds,
+      this.kills,
+      this.level,
+    );
+
+    this.physics.world.pause();
+    this.resetKeyStates();
+
+    gameEvents.emit('game:over', {
+      elapsedSeconds,
+      kills: this.kills,
+      level: this.level,
+      wave,
+      upgrades: { ...this.acquiredUpgrades },
+      isNewBestTime,
+      isNewBestKills,
+    });
+  }
+
+  update(_time: number, rawDelta: number): void {
+    const delta = Math.min(rawDelta, 50);
+
+    if (this.runState === 'MENU') {
+      this.updateAmbientBackdrop(delta);
+      return;
+    }
+
+    if (this.runState !== 'PLAYING') {
+      return;
+    }
+
+    this.elapsedMs += delta;
+    this.simTimeMs += delta;
+
+    this.updatePlayerMovement(delta);
+    this.updatePlayerRegenAndShield(delta);
+    this.updateEnemySpawning(delta);
+    this.updateEnemies(delta);
+    this.updateAutoTargetingAndShooting(delta);
+    this.updateProjectiles();
+    this.updateXpOrbs(delta);
+    this.drawPlayerWorldHud();
+
+    this.hudEmitAccumulatorMs += delta;
+    if (this.hudEmitAccumulatorMs >= 80) {
+      this.hudEmitAccumulatorMs = 0;
+      this.emitHudSnapshot(false);
+    }
+  }
+
+  private updateAmbientBackdrop(delta: number): void {
+    const dt = delta / 1000;
+    this.menuCameraAngle += dt * 0.14;
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+
+    this.cameras.main.centerOn(
+      cx + Math.cos(this.menuCameraAngle) * 110,
+      cy + Math.sin(this.menuCameraAngle * 0.7) * 80,
+    );
+
+    for (const item of this.ambientDrifters) {
+      item.sprite.x += item.vx * dt;
+      item.sprite.y += item.vy * dt;
+      item.sprite.rotation += item.rotSpeed * dt;
+
+      if (item.sprite.x < cx - 720) item.sprite.x = cx + 720;
+      if (item.sprite.x > cx + 720) item.sprite.x = cx - 720;
+      if (item.sprite.y < cy - 520) item.sprite.y = cy + 520;
+      if (item.sprite.y > cy + 520) item.sprite.y = cy - 520;
+    }
+  }
+
+  private updatePlayerMovement(delta: number): void {
+    let moveX = 0;
+    let moveY = 0;
+
+    if (this.cursors?.left.isDown || this.wasd?.left.isDown) moveX -= 1;
+    if (this.cursors?.right.isDown || this.wasd?.right.isDown) moveX += 1;
+    if (this.cursors?.up.isDown || this.wasd?.up.isDown) moveY -= 1;
+    if (this.cursors?.down.isDown || this.wasd?.down.isDown) moveY += 1;
+
+    if (moveX !== 0 || moveY !== 0) {
+      const length = Math.hypot(moveX, moveY);
+      const nx = moveX / length;
+      const ny = moveY / length;
+      this.player.setVelocity(nx * this.stats.moveSpeed, ny * this.stats.moveSpeed);
+
+      // Subtle thruster glow trail
+      this.thrusterTrailTimerMs -= delta;
+      if (this.thrusterTrailTimerMs <= 0) {
+        this.thrusterTrailTimerMs = 45;
+        this.glowEmitter.setParticleTint(PALETTE.cyanMain);
+        this.glowEmitter.emitParticleAt(
+          this.player.x - nx * 12,
+          this.player.y - ny * 12,
+          1,
+        );
+      }
+    } else {
+      this.player.setVelocity(0, 0);
+    }
+
+    // Subtle idle geometric rotation of the player hull
+    this.player.rotation += (delta / 1000) * 0.55;
+    this.playerTurret.setPosition(this.player.x, this.player.y);
+  }
+
+  private updatePlayerRegenAndShield(delta: number): void {
+    if (this.stats.hpRegenPerSec > 0 && this.stats.hp < this.stats.maxHp) {
+      this.stats.hp = Math.min(
+        this.stats.maxHp,
+        this.stats.hp + this.stats.hpRegenPerSec * (delta / 1000),
+      );
+    }
+
+    if (this.simTimeMs < this.invulnerableUntilMs) {
+      const pulse = Math.sin(this.simTimeMs * 0.045) > 0 ? 0.52 : 1;
+      this.player.setAlpha(pulse);
+    } else if (this.player.alpha !== 1) {
+      this.player.setAlpha(1);
+    }
+  }
+
+  private getCurrentWave(): number {
+    return Math.floor(this.elapsedMs / 30000) + 1;
+  }
+
+  private updateEnemySpawning(delta: number): void {
+    this.spawnTimerMs -= delta;
+    if (this.spawnTimerMs > 0) return;
+
+    const elapsedSec = this.elapsedMs / 1000;
+    const maxEnemies = Math.min(85, Math.round(18 + elapsedSec * 0.65));
+    const activeCount = this.enemies.countActive(true);
+
+    if (activeCount < maxEnemies) {
+      // Progressive multi-spawn packs as survival time deepens
+      const packSize = elapsedSec > 90 ? 3 : elapsedSec > 35 ? 2 : 1;
+      const toSpawn = Math.min(packSize, maxEnemies - activeCount);
+      for (let i = 0; i < toSpawn; i += 1) {
+        this.spawnEnemy(this.pickEnemyKind(elapsedSec));
+      }
+    }
+
+    // Spawn interval smoothly tightens from 1250ms down to 280ms
+    const baseInterval = Math.max(280, 1250 - elapsedSec * 9.5);
+    this.spawnTimerMs = baseInterval * (0.85 + Math.random() * 0.3);
+  }
+
+  private pickEnemyKind(elapsedSec: number): EnemyKind {
+    const candidates: EnemyArchetypeConfig[] = Object.values(ENEMY_ARCHETYPES).filter(
+      (cfg) => elapsedSec >= cfg.minElapsedSeconds,
+    );
+    const totalWeight = candidates.reduce((sum, item) => sum + item.weight, 0);
+    let roll = Math.random() * totalWeight;
+    for (const candidate of candidates) {
+      roll -= candidate.weight;
+      if (roll <= 0) return candidate.kind;
+    }
+    return 'stalker';
+  }
+
+  private spawnEnemy(kind: EnemyKind): void {
+    const cfg = ENEMY_ARCHETYPES[kind];
+    const cam = this.cameras.main;
+    const view = cam.worldView;
+    const margin = 72;
+
+    // Pick a random edge just outside the visible viewport
+    const edge = Math.floor(Math.random() * 4);
+    let x = this.player.x;
+    let y = this.player.y;
+
+    if (edge === 0) {
+      x = Phaser.Math.Between(view.left - margin, view.right + margin);
+      y = view.top - margin;
+    } else if (edge === 1) {
+      x = view.right + margin;
+      y = Phaser.Math.Between(view.top - margin, view.bottom + margin);
+    } else if (edge === 2) {
+      x = Phaser.Math.Between(view.left - margin, view.right + margin);
+      y = view.bottom + margin;
+    } else {
+      x = view.left - margin;
+      y = Phaser.Math.Between(view.top - margin, view.bottom + margin);
+    }
+
+    const minBound = ARENA.borderPadding + 28;
+    const maxBoundX = ARENA.width - ARENA.borderPadding - 28;
+    const maxBoundY = ARENA.height - ARENA.borderPadding - 28;
+    x = Phaser.Math.Clamp(x, minBound, maxBoundX);
+    y = Phaser.Math.Clamp(y, minBound, maxBoundY);
+
+    // Ensure enemies never spawn directly on top of the player if player hugs a wall
+    const distToPlayer = Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y);
+    if (distToPlayer < 260) {
+      const awayAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, ARENA.width / 2, ARENA.height / 2);
+      x = Phaser.Math.Clamp(this.player.x + Math.cos(awayAngle) * 340, minBound, maxBoundX);
+      y = Phaser.Math.Clamp(this.player.y + Math.sin(awayAngle) * 340, minBound, maxBoundY);
+    }
+
+    const elapsedSec = this.elapsedMs / 1000;
+    const hpScale = 1 + elapsedSec * 0.013;
+    const speedScale = 1 + Math.min(0.45, elapsedSec * 0.0022);
+
+    const enemy = this.enemies.create(x, y, cfg.textureKey) as EnemyEntity;
+    enemy.setDepth(12);
+    enemy.setCollideWorldBounds(true);
+
+    const body = enemy.body as Phaser.Physics.Arcade.Body;
+    body.setCircle(
+      cfg.radius,
+      enemy.width / 2 - cfg.radius,
+      enemy.height / 2 - cfg.radius,
+    );
+
+    enemy.enemyKind = kind;
+    enemy.maxHp = Math.round(cfg.baseHp * hpScale);
+    enemy.hp = enemy.maxHp;
+    enemy.moveSpeed = cfg.baseSpeed * speedScale;
+    enemy.contactDamage = cfg.contactDamage;
+    enemy.xpValue = cfg.xpValue;
+    enemy.largeOrb = cfg.largeOrb;
+    enemy.hitFlashUntil = 0;
+    enemy.knockbackVx = 0;
+    enemy.knockbackVy = 0;
+  }
+
+  private updateEnemies(delta: number): void {
+    const dt = delta / 1000;
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    const px = this.player.x;
+    const py = this.player.y;
+
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const enemy = enemyList[i];
+      if (!enemy.active) continue;
+
+      // Clear hit flash tint
+      if (enemy.hitFlashUntil > 0 && this.simTimeMs >= enemy.hitFlashUntil) {
+        enemy.hitFlashUntil = 0;
+        enemy.clearTint();
+      }
+
+      // Direct chase vector toward player
+      const dx = px - enemy.x;
+      const dy = py - enemy.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      let vx = (dx / dist) * enemy.moveSpeed;
+      let vy = (dy / dist) * enemy.moveSpeed;
+
+      // Soft neighbor separation so swarms fan out organically
+      let sepX = 0;
+      let sepY = 0;
+      const minSep = enemy.enemyKind === 'brute' ? 46 : 30;
+      const minSepSq = minSep * minSep;
+
+      for (let j = 0; j < enemyList.length; j += 1) {
+        if (i === j) continue;
+        const other = enemyList[j];
+        if (!other.active) continue;
+
+        const ox = enemy.x - other.x;
+        const oy = enemy.y - other.y;
+        const dSq = ox * ox + oy * oy;
+        if (dSq > 0.01 && dSq < minSepSq) {
+          const d = Math.sqrt(dSq);
+          const push = (minSep - d) / minSep;
+          sepX += (ox / d) * push;
+          sepY += (oy / d) * push;
+        }
+      }
+
+      vx += sepX * 95 + enemy.knockbackVx;
+      vy += sepY * 95 + enemy.knockbackVy;
+
+      // Decay knockback smoothly
+      const decay = Math.exp(-10 * dt);
+      enemy.knockbackVx *= decay;
+      enemy.knockbackVy *= decay;
+
+      enemy.setVelocity(vx, vy);
+
+      // Distinctive geometric orientation
+      if (enemy.enemyKind === 'rusher') {
+        enemy.rotation = Math.atan2(dy, dx);
+      } else if (enemy.enemyKind === 'brute') {
+        enemy.rotation += dt * 0.7;
+      } else {
+        enemy.rotation += dt * 1.9;
+      }
+    }
+  }
+
+  private updateAutoTargetingAndShooting(delta: number): void {
+    this.fireCooldownMs = Math.max(0, this.fireCooldownMs - delta);
+
+    const nearest = this.findNearestEnemy(this.stats.targetRange);
+    this.lockedTarget = nearest;
+
+    if (nearest) {
+      const targetAngle = Phaser.Math.Angle.Between(
+        this.player.x,
+        this.player.y,
+        nearest.x,
+        nearest.y,
+      );
+      this.playerTurret.rotation = Phaser.Math.Angle.RotateTo(
+        this.playerTurret.rotation,
+        targetAngle,
+        0.24,
+      );
+
+      this.targetReticle.setVisible(true);
+      this.targetReticle.setPosition(nearest.x, nearest.y);
+      this.targetReticle.rotation += (delta / 1000) * 1.6;
+      const reticleScale = nearest.enemyKind === 'brute' ? 1.25 : 0.88;
+      this.targetReticle.setScale(reticleScale);
+
+      if (this.fireCooldownMs <= 0) {
+        this.fireVolley(targetAngle);
+        this.fireCooldownMs = this.stats.fireRateMs;
+      }
+    } else {
+      this.targetReticle.setVisible(false);
+    }
+  }
+
+  private findNearestEnemy(maxRange: number): EnemyEntity | null {
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    let best: EnemyEntity | null = null;
+    let bestDistSq = maxRange * maxRange;
+    const px = this.player.x;
+    const py = this.player.y;
+
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const enemy = enemyList[i];
+      if (!enemy.active) continue;
+      const dx = enemy.x - px;
+      const dy = enemy.y - py;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = enemy;
+      }
+    }
+    return best;
+  }
+
+  private fireVolley(baseAngle: number): void {
+    const count = this.stats.projectileCount;
+    const spreadStep = 0.115;
+    const startOffset = -((count - 1) * spreadStep) / 2;
+
+    for (let i = 0; i < count; i += 1) {
+      const angle = baseAngle + startOffset + i * spreadStep;
+      const spawnDist = 20;
+      const sx = this.player.x + Math.cos(angle) * spawnDist;
+      const sy = this.player.y + Math.sin(angle) * spawnDist;
+
+      const bolt = this.projectiles.create(sx, sy, 'projectile-bolt') as ProjectileEntity;
+      bolt.setDepth(16);
+      bolt.setRotation(angle);
+
+      const body = bolt.body as Phaser.Physics.Arcade.Body;
+      body.setCircle(7, bolt.width / 2 - 7, bolt.height / 2 - 7);
+      bolt.setVelocity(
+        Math.cos(angle) * this.stats.projectileSpeed,
+        Math.sin(angle) * this.stats.projectileSpeed,
+      );
+
+      bolt.damage = this.stats.damage;
+      bolt.pierceLeft = this.stats.pierce;
+      bolt.bornAt = this.simTimeMs;
+      bolt.lifeMs = Math.max(900, Math.round((this.stats.targetRange / this.stats.projectileSpeed) * 1950));
+      bolt.hitEnemies = new Set();
+    }
+
+    soundEngine.playShoot();
+  }
+
+  private updateProjectiles(): void {
+    const bolts = this.projectiles.getChildren() as ProjectileEntity[];
+    const pad = ARENA.borderPadding;
+
+    for (let i = bolts.length - 1; i >= 0; i -= 1) {
+      const bolt = bolts[i];
+      if (!bolt.active) continue;
+
+      const expired = this.simTimeMs - bolt.bornAt >= bolt.lifeMs;
+      const outOfBounds =
+        bolt.x < pad ||
+        bolt.x > ARENA.width - pad ||
+        bolt.y < pad ||
+        bolt.y > ARENA.height - pad;
+
+      if (expired || outOfBounds) {
+        bolt.destroy();
+      }
+    }
+  }
+
+  private handleProjectileHitEnemy(bolt: ProjectileEntity, enemy: EnemyEntity): void {
+    if (!bolt.active || !enemy.active) return;
+    if (bolt.hitEnemies.has(enemy)) return;
+
+    bolt.hitEnemies.add(enemy);
+    enemy.hp -= bolt.damage;
+
+    // Crisp white hit flash
+    enemy.setTintFill(0xffffff);
+    enemy.hitFlashUntil = this.simTimeMs + 65;
+
+    // Knockback along projectile trajectory
+    const body = bolt.body as Phaser.Physics.Arcade.Body;
+    const speed = Math.hypot(body.velocity.x, body.velocity.y) || 1;
+    const kbForce = enemy.enemyKind === 'brute' ? 85 : 165;
+    enemy.knockbackVx = (body.velocity.x / speed) * kbForce;
+    enemy.knockbackVy = (body.velocity.y / speed) * kbForce;
+
+    // Impact sparks & crisp damage popup
+    this.sparkEmitter.setParticleTint(PALETTE.cyanMain);
+    this.sparkEmitter.explode(5, bolt.x, bolt.y);
+    this.spawnDamageText(enemy.x, enemy.y - 14, bolt.damage);
+
+    if (enemy.hp <= 0) {
+      this.destroyEnemy(enemy);
+    } else {
+      soundEngine.playEnemyHit();
+    }
+
+    if (bolt.pierceLeft > 0) {
+      bolt.pierceLeft -= 1;
+    } else {
+      bolt.destroy();
+    }
+  }
+
+  private destroyEnemy(enemy: EnemyEntity): void {
+    const ex = enemy.x;
+    const ey = enemy.y;
+    const isHeavy = enemy.enemyKind === 'brute';
+
+    this.kills += 1;
+
+    // Red geometric shatter particles
+    this.sparkEmitter.setParticleTint(isHeavy ? PALETTE.redBright : PALETTE.redMain);
+    this.sparkEmitter.explode(isHeavy ? 18 : 10, ex, ey);
+
+    if (isHeavy) {
+      this.spawnRingPulse(ex, ey, PALETTE.redMain, 16, 78, 240);
+      this.cameras.main.shake(90, 0.0035);
+    }
+
+    // Drop violet XP orb
+    this.spawnXpOrb(ex, ey, enemy.xpValue, enemy.largeOrb);
+
+    soundEngine.playEnemyDestroy(isHeavy);
+
+    if (this.lockedTarget === enemy) {
+      this.lockedTarget = null;
+      this.targetReticle.setVisible(false);
+    }
+
+    enemy.destroy();
+  }
+
+  private spawnXpOrb(x: number, y: number, xpValue: number, isLarge: boolean): void {
+    const jitterX = (Math.random() - 0.5) * 14;
+    const jitterY = (Math.random() - 0.5) * 14;
+    const orb = this.xpOrbs.create(
+      x + jitterX,
+      y + jitterY,
+      isLarge ? 'xp-orb-large' : 'xp-orb-small',
+    ) as XpOrbEntity;
+
+    orb.setDepth(10);
+    orb.xpValue = xpValue;
+    orb.isLarge = isLarge;
+    orb.magnetized = false;
+    orb.magnetSpeed = 230;
+    orb.spawnTime = this.simTimeMs;
+
+    // Pop-in scale tween
+    orb.setScale(0.2);
+    this.tweens.add({
+      targets: orb,
+      scale: 1,
+      duration: 180,
+      ease: 'Back.easeOut',
+    });
+  }
+
+  private updateXpOrbs(delta: number): void {
+    const dt = delta / 1000;
+    const orbs = this.xpOrbs.getChildren() as XpOrbEntity[];
+    const px = this.player.x;
+    const py = this.player.y;
+    const magnetRadiusSq = this.stats.magnetRadius * this.stats.magnetRadius;
+
+    for (let i = orbs.length - 1; i >= 0; i -= 1) {
+      const orb = orbs[i];
+      if (!orb.active) continue;
+
+      const dx = px - orb.x;
+      const dy = py - orb.y;
+      const distSq = dx * dx + dy * dy;
+
+      if (!orb.magnetized && distSq <= magnetRadiusSq) {
+        orb.magnetized = true;
+      }
+
+      if (orb.magnetized) {
+        const dist = Math.sqrt(distSq) || 1;
+        orb.magnetSpeed = Math.min(720, orb.magnetSpeed + 920 * dt);
+        orb.x += (dx / dist) * orb.magnetSpeed * dt;
+        orb.y += (dy / dist) * orb.magnetSpeed * dt;
+
+        if (dist <= 22) {
+          this.collectXpOrb(orb);
+          if (this.runState !== 'PLAYING') {
+            return;
+          }
+        }
+      } else {
+        // Gentle idle crystal shimmer
+        const age = (this.simTimeMs - orb.spawnTime) * 0.005;
+        orb.rotation = Math.sin(age) * 0.35;
+      }
+    }
+  }
+
+  private collectXpOrb(orb: XpOrbEntity): void {
+    const value = orb.xpValue;
+    const isLarge = orb.isLarge;
+
+    this.glowEmitter.setParticleTint(PALETTE.violetMain);
+    this.glowEmitter.explode(isLarge ? 7 : 3, orb.x, orb.y);
+    orb.destroy();
+
+    soundEngine.playXpPickup(isLarge);
+    this.xp += value;
+
+    if (this.xp >= this.xpToNext) {
+      this.triggerLevelUp();
+    }
+  }
+
+  private handlePlayerHitEnemy(enemy: EnemyEntity): void {
+    if (this.runState !== 'PLAYING' || !enemy.active) return;
+    if (this.simTimeMs < this.invulnerableUntilMs) return;
+
+    this.invulnerableUntilMs = this.simTimeMs + PLAYER_PHYSICS.invulnerabilityMs;
+    this.stats.hp = Math.max(0, this.stats.hp - enemy.contactDamage);
+
+    // Push offending enemy away cleanly
+    const angle = Phaser.Math.Angle.Between(this.player.x, this.player.y, enemy.x, enemy.y);
+    enemy.knockbackVx = Math.cos(angle) * PLAYER_PHYSICS.knockbackSpeed;
+    enemy.knockbackVy = Math.sin(angle) * PLAYER_PHYSICS.knockbackSpeed;
+
+    soundEngine.playPlayerDamage();
+    this.cameras.main.shake(150, 0.006);
+
+    // Brief crimson edge flash
+    this.damageFlashOverlay.setAlpha(0.26);
+    this.tweens.add({
+      targets: this.damageFlashOverlay,
+      alpha: 0,
+      duration: 240,
+      ease: 'Quad.easeOut',
+    });
+
+    this.emitHudSnapshot(true);
+
+    if (this.stats.hp <= 0) {
+      this.triggerGameOver();
+    }
+  }
+
+  private drawPlayerWorldHud(): void {
+    this.worldHudGraphics.clear();
+    if (!this.player.visible) return;
+
+    const px = this.player.x;
+    const py = this.player.y;
+
+    // Subtle magnet field hint ring (very quiet violet hairline)
+    this.worldHudGraphics.lineStyle(1, PALETTE.violetMain, 0.09);
+    this.worldHudGraphics.strokeCircle(px, py, this.stats.magnetRadius);
+
+    // World-space mini health bar beneath player when damaged
+    if (this.stats.hp < this.stats.maxHp) {
+      const barW = 42;
+      const barH = 4;
+      const bx = px - barW / 2;
+      const by = py + 28;
+      const ratio = Phaser.Math.Clamp(this.stats.hp / this.stats.maxHp, 0, 1);
+
+      this.worldHudGraphics.fillStyle(0x0b0d10, 0.85);
+      this.worldHudGraphics.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+
+      const barColor = ratio <= 0.3 ? PALETTE.redMain : PALETTE.cyanMain;
+      this.worldHudGraphics.fillStyle(barColor, 0.95);
+      this.worldHudGraphics.fillRect(bx, by, Math.round(barW * ratio), barH);
+    }
+  }
+
+  private spawnDamageText(x: number, y: number, amount: number): void {
+    const jitter = (Math.random() - 0.5) * 14;
+    const text = this.add
+      .text(x + jitter, y, `${amount}`, {
+        fontFamily: '"JetBrains Mono", monospace',
+        fontSize: '12px',
+        fontStyle: '600',
+        color: '#E0F2FE',
+      })
+      .setOrigin(0.5)
+      .setDepth(30);
+
+    this.tweens.add({
+      targets: text,
+      y: y - 22,
+      alpha: 0,
+      duration: 380,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        text.destroy();
+      },
+    });
+  }
+
+  private spawnRingPulse(
+    x: number,
+    y: number,
+    color: number,
+    startRadius: number,
+    endRadius: number,
+    durationMs: number,
+  ): void {
+    const ring = this.add
+      .circle(x, y, startRadius)
+      .setStrokeStyle(2.5, color, 0.85)
+      .setFillStyle(color, 0)
+      .setDepth(18);
+
+    const targetScale = endRadius / Math.max(1, startRadius);
+    this.tweens.add({
+      targets: ring,
+      scale: targetScale,
+      alpha: 0,
+      duration: durationMs,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        ring.destroy();
+      },
+    });
+  }
+
+  private buildHudSnapshot(): HudSnapshot {
+    return {
+      hp: Math.ceil(this.stats.hp),
+      maxHp: this.stats.maxHp,
+      xp: this.xp,
+      xpToNext: this.xpToNext,
+      level: this.level,
+      elapsedSeconds: Math.floor(this.elapsedMs / 1000),
+      kills: this.kills,
+      wave: this.getCurrentWave(),
+      upgrades: { ...this.acquiredUpgrades },
+    };
+  }
+
+  private emitHudSnapshot(force: boolean): void {
+    if (!force && this.runState !== 'PLAYING') return;
+    gameEvents.emit('game:hud', this.buildHudSnapshot());
+  }
+}

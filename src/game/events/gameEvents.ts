@@ -1,0 +1,62 @@
+import type { HudSnapshot, RunSummary, UpgradeChoice, UpgradeId } from '../types';
+
+export interface GameEventMap {
+  // Game -> UI
+  'game:ready': void;
+  'game:hud': HudSnapshot;
+  'game:level-up': {
+    level: number;
+    choices: UpgradeChoice[];
+  };
+  'game:paused': HudSnapshot;
+  'game:resumed': void;
+  'game:over': RunSummary;
+  'game:menu': void;
+
+  // UI -> Game
+  'cmd:start': void;
+  'cmd:pause': void;
+  'cmd:resume': void;
+  'cmd:restart': void;
+  'cmd:menu': void;
+  'cmd:select-upgrade': UpgradeId;
+}
+
+type EventKey = keyof GameEventMap;
+type Listener<K extends EventKey> = (payload: GameEventMap[K]) => void;
+
+class TypedEventBus {
+  private listeners = new Map<EventKey, Set<Listener<EventKey>>>();
+
+  on<K extends EventKey>(event: K, listener: Listener<K>): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(listener as Listener<EventKey>);
+
+    return () => {
+      set?.delete(listener as Listener<EventKey>);
+    };
+  }
+
+  emit<K extends EventKey>(
+    event: K,
+    ...args: GameEventMap[K] extends void ? [] : [GameEventMap[K]]
+  ): void {
+    const set = this.listeners.get(event);
+    if (!set || set.size === 0) return;
+
+    const payload = args[0] as GameEventMap[K];
+    for (const listener of Array.from(set)) {
+      listener(payload);
+    }
+  }
+
+  clear(): void {
+    this.listeners.clear();
+  }
+}
+
+export const gameEvents = new TypedEventBus();
