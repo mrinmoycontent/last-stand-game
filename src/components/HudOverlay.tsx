@@ -151,6 +151,24 @@ export function HudOverlay({
     gameEvents.emit('cmd:touch-fire', { active: false });
   };
 
+  useEffect(() => {
+    const resetVisualKnobs = () => {
+      setMoveKnob({ x: 0, y: 0 });
+      setFireKnob({ x: 0, y: 0, active: false });
+    };
+    const unsubs = [
+      gameEvents.on('game:paused', resetVisualKnobs),
+      gameEvents.on('game:level-up', resetVisualKnobs),
+      gameEvents.on('game:stage-clear', resetVisualKnobs),
+      gameEvents.on('game:campaign-victory', resetVisualKnobs),
+      gameEvents.on('game:over', resetVisualKnobs),
+      gameEvents.on('game:menu', resetVisualKnobs),
+    ];
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, []);
+
   const achievementDef = achievementBanner ? ACHIEVEMENT_BY_ID[achievementBanner] : null;
 
   return (

@@ -685,6 +685,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private resetKeyStates(): void {
+    this.touchMoveVec = { x: 0, y: 0 };
+    this.touchFireActive = false;
+    this.touchAimAngle = undefined;
     if (!this.input.keyboard) return;
     this.input.keyboard.resetKeys();
   }

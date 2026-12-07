@@ -1,6 +1,6 @@
 import { BookOpen, Home, Play, Radar, RotateCcw, SlidersHorizontal, Wrench } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
 import { UPGRADE_BY_ID } from '../game/config/upgrades';
 import type { HudSnapshot, UpgradeId, VisualSettings } from '../game/types';
@@ -46,6 +46,26 @@ export function PauseModal({
   const [tab, setTab] = useState<'status' | 'settings'>('status');
   const [showManual, setShowManual] = useState(false);
   const [showBestiary, setShowBestiary] = useState(false);
+
+  useEffect(() => {
+    if (!showBestiary && !showManual) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        soundEngine.playUiClick();
+        setShowBestiary(false);
+        setShowManual(false);
+      } else if (event.key === 'p' || event.key === 'P') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [showBestiary, showManual]);
 
   const activeUpgrades = (Object.entries(hud.upgrades) as Array<[UpgradeId, number]>).filter(
     ([, rank]) => rank > 0,
