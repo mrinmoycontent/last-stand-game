@@ -1,4 +1,19 @@
-export type GameScreen = 'MENU' | 'PLAYING' | 'LEVEL_UP' | 'PAUSED' | 'GAME_OVER';
+export type GameScreen =
+  | 'MENU'
+  | 'STAGE_SELECT'
+  | 'BRIEFING'
+  | 'PLAYING'
+  | 'LEVEL_UP'
+  | 'PAUSED'
+  | 'STAGE_CLEAR'
+  | 'CAMPAIGN_VICTORY'
+  | 'GAME_OVER';
+
+export type GameMode = 'campaign' | 'endless';
+
+export type StageId = 1 | 2 | 3 | 4;
+
+export type EnvironmentTheme = 'foundry' | 'cooling' | 'containment' | 'vault';
 
 export type EnemyKind = 'stalker' | 'rusher' | 'brute';
 
@@ -113,7 +128,20 @@ export interface BossHudState {
   phase: 1 | 2;
 }
 
+export interface StageObjectiveHud {
+  stageId: StageId;
+  stageCode: string;
+  stageName: string;
+  environment: EnvironmentTheme;
+  objectiveTitle: string;
+  objectiveDetail: string;
+  progressRatio: number;
+  stageWaveIndex: 1 | 2;
+  phaseLabel: string;
+}
+
 export interface HudSnapshot {
+  gameMode: GameMode;
   operatorId: OperatorId;
   hp: number;
   maxHp: number;
@@ -136,6 +164,58 @@ export interface HudSnapshot {
   hasCollectedXp: boolean;
   upgrades: Partial<Record<UpgradeId, number>>;
   boss: BossHudState | null;
+  stageObjective: StageObjectiveHud | null;
+}
+
+export interface CampaignStageDefinition {
+  id: StageId;
+  code: string;
+  name: string;
+  subtitle: string;
+  environment: EnvironmentTheme;
+  accentHex: string;
+  accentNum: number;
+  waveStart: number;
+  waveEnd: number;
+  waveDurationMs: number;
+  briefing: string;
+  objectiveTitle: string;
+  objectiveDescription: string;
+  allowedEnemies: EnemyKind[];
+  spawnWeights: Partial<Record<EnemyKind, number>>;
+  stageEndBoss: 'elite_stalker' | 'elite_brute' | 'elite_pack' | 'warden';
+  healRestoreRatio: number;
+  completionBonus: number;
+  environmentFeatures: string[];
+}
+
+export interface StageClearSummary {
+  completedStage: StageId;
+  nextStage: StageId | null;
+  stageName: string;
+  environment: EnvironmentTheme;
+  operatorId: OperatorId;
+  callsign: string;
+  hpBeforeRestore: number;
+  hpAfterRestore: number;
+  maxHp: number;
+  hpRestored: number;
+  stageBonusScore: number;
+  totalScore: number;
+  kills: number;
+  elitesDefeated: number;
+  level: number;
+  wave: number;
+  elapsedSeconds: number;
+  unlockedNextStage: boolean;
+  upgrades: Partial<Record<UpgradeId, number>>;
+}
+
+export interface CampaignProgressStore {
+  highestUnlockedStage: StageId;
+  completedStages: StageId[];
+  campaignCompletions: number;
+  bestStageScores: Partial<Record<StageId, number>>;
 }
 
 export interface RunRankBreakdown {
@@ -145,6 +225,8 @@ export interface RunRankBreakdown {
 }
 
 export interface RunSummary {
+  gameMode: GameMode;
+  stageReached: StageId;
   callsign: string;
   operatorId: OperatorId;
   elapsedSeconds: number;

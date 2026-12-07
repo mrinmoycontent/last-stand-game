@@ -2,7 +2,9 @@ import {
   Award,
   BookOpen,
   Edit3,
+  Infinity as InfinityIcon,
   Info,
+  Map,
   Play,
   Radar,
   Shield,
@@ -23,6 +25,7 @@ import { loadBestiary } from '../game/storage/bestiary';
 import { sanitizeCallsign } from '../game/storage/profile';
 import type {
   AchievementStore,
+  CampaignProgressStore,
   ChassisSkinId,
   OperatorId,
   PersonalBest,
@@ -43,11 +46,13 @@ interface MainMenuProps {
   best: PersonalBest;
   profile: PlayerProfile;
   achievements: AchievementStore;
+  campaign: CampaignProgressStore;
   muted: boolean;
   volume: number;
   isFullscreen: boolean;
   visualSettings: VisualSettings;
-  onPlay: () => void;
+  onOpenCampaign: () => void;
+  onPlayEndless: () => void;
   onSaveCallsign: (raw: string) => void;
   onSelectOperator: (id: OperatorId) => void;
   onEquipCosmetics: (chassis: ChassisSkinId, reactor: ReactorEffectId) => void;
@@ -72,11 +77,13 @@ export function MainMenu({
   best,
   profile,
   achievements,
+  campaign,
   muted,
   volume,
   isFullscreen,
   visualSettings,
-  onPlay,
+  onOpenCampaign,
+  onPlayEndless,
   onSaveCallsign,
   onSelectOperator,
   onEquipCosmetics,
@@ -87,7 +94,7 @@ export function MainMenu({
   onUpdateVisualSettings,
 }: MainMenuProps) {
   const [subModal, setSubModal] = useState<ActiveSubModal>('none');
-  const [launchAfterCallsign, setLaunchAfterCallsign] = useState(false);
+  const [pendingModeAfterCallsign, setPendingModeAfterCallsign] = useState<'none' | 'campaign' | 'endless'>('none');
   const [callsignDraft, setCallsignDraft] = useState(profile.callsign);
   const [reactorReady, setReactorReady] = useState(false);
   const hasRecord = best.bestTimeSeconds > 0 || best.bestKills > 0 || best.bestScore > 0;
@@ -118,7 +125,7 @@ export function MainMenu({
           event.preventDefault();
           event.stopPropagation();
           soundEngine.playUiClick();
-          setLaunchAfterCallsign(false);
+          setPendingModeAfterCallsign('none');
           setSubModal('none');
         }
         return;
@@ -126,16 +133,16 @@ export function MainMenu({
       if (event.key === 'Enter') {
         event.preventDefault();
         if (!profile.callsignConfigured) {
-          setLaunchAfterCallsign(true);
+          setPendingModeAfterCallsign('campaign');
           openModal('callsign');
         } else {
-          onPlay();
+          onOpenCampaign();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [subModal, profile.callsignConfigured, onPlay]);
+  }, [subModal, profile.callsignConfigured, onOpenCampaign]);
 
   const openModal = (target: ActiveSubModal) => {
     soundEngine.unlock();
@@ -146,13 +153,22 @@ export function MainMenu({
     setSubModal(target);
   };
 
-  const handleInitiateClick = () => {
+  const handleCampaignClick = () => {
     if (!profile.callsignConfigured) {
-      setLaunchAfterCallsign(true);
+      setPendingModeAfterCallsign('campaign');
       openModal('callsign');
       return;
     }
-    onPlay();
+    onOpenCampaign();
+  };
+
+  const handleEndlessClick = () => {
+    if (!profile.callsignConfigured) {
+      setPendingModeAfterCallsign('endless');
+      openModal('callsign');
+      return;
+    }
+    onPlayEndless();
   };
 
   const handleSubmitCallsign = (event: React.FormEvent) => {
@@ -160,11 +176,13 @@ export function MainMenu({
     soundEngine.unlock();
     soundEngine.playUiClick();
     onSaveCallsign(callsignDraft);
-    const shouldLaunch = launchAfterCallsign;
-    setLaunchAfterCallsign(false);
+    const nextAction = pendingModeAfterCallsign;
+    setPendingModeAfterCallsign('none');
     setSubModal('none');
-    if (shouldLaunch) {
-      onPlay();
+    if (nextAction === 'campaign') {
+      onOpenCampaign();
+    } else if (nextAction === 'endless') {
+      onPlayEndless();
     }
   };
 
@@ -194,7 +212,7 @@ export function MainMenu({
           <button
             type="button"
             onClick={() => {
-              setLaunchAfterCallsign(false);
+              setPendingModeAfterCallsign('none');
               openModal('callsign');
             }}
             title="Edit Operator Callsign"
@@ -272,15 +290,30 @@ export function MainMenu({
           <div className="mt-6 flex w-full max-w-md flex-col gap-2.5">
             <button
               type="button"
-              onClick={handleInitiateClick}
+              onClick={handleCampaignClick}
               className="group relative flex h-13 w-full items-center justify-between overflow-hidden rounded border border-[#E5AA56]/60 bg-linear-to-r from-[#D98A2B] to-[#B86E1D] px-6 font-display text-xl font-bold tracking-[0.08em] text-[#0D0F13] uppercase shadow-[0_10px_32px_-8px_rgba(217,138,43,0.45)] transition-all duration-150 hover:from-[#E5AA56] hover:to-[#D98A2B] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EDE8DC]"
             >
               <span className="flex items-center gap-3">
-                <Play className="h-5 w-5 fill-current" />
-                <span>Initiate Defence</span>
+                <Map className="h-5 w-5" />
+                <span>Campaign ({campaign.completedStages.length}/4 Stages)</span>
               </span>
               <span className="rounded border border-[#0D0F13]/30 bg-[#0D0F13]/15 px-2.5 py-0.5 font-mono text-xs font-semibold">
                 ENTER
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleEndlessClick}
+              className="flex h-11 w-full items-center justify-between rounded border border-[#4D9A9B]/60 bg-[#10181B]/95 px-5 font-display text-base font-bold tracking-[0.08em] text-[#EDE8DC] uppercase transition-colors hover:border-[#72B9B8] hover:bg-[#162226]"
+            >
+              <span className="flex items-center gap-2.5">
+                <InfinityIcon className="h-4 w-4 text-[#72B9B8]" />
+                <span>Endless Survival</span>
+              </span>
+              <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-[#72B9B8]">
+                <Play className="h-3 w-3 fill-current" />
+                <span>DEPLOY</span>
               </span>
             </button>
 
@@ -518,7 +551,7 @@ export function MainMenu({
             onEquipCosmetics={onEquipCosmetics}
             onDeploy={() => {
               setSubModal('none');
-              handleInitiateClick();
+              handleCampaignClick();
             }}
             onClose={() => openModal('none')}
           />
@@ -551,7 +584,7 @@ export function MainMenu({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={() => {
-              setLaunchAfterCallsign(false);
+              setPendingModeAfterCallsign('none');
               setSubModal('none');
             }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-[#06070A]/86 p-4 backdrop-blur-sm"
@@ -585,7 +618,7 @@ export function MainMenu({
                 <button
                   type="button"
                   onClick={() => {
-                    setLaunchAfterCallsign(false);
+                    setPendingModeAfterCallsign('none');
                     openModal('none');
                   }}
                   aria-label="Close callsign dialog"
@@ -630,7 +663,7 @@ export function MainMenu({
                   type="submit"
                   className="inline-flex h-10 flex-1 items-center justify-center rounded border border-[#E5AA56]/60 bg-[#D98A2B] font-display text-base font-bold tracking-wider text-[#0D0F13] uppercase transition-colors hover:bg-[#E5AA56]"
                 >
-                  {launchAfterCallsign ? 'Confirm & Deploy' : 'Save Callsign'}
+                  {pendingModeAfterCallsign !== 'none' ? 'Confirm & Continue' : 'Save Callsign'}
                 </button>
               </div>
             </motion.form>

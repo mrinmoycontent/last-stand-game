@@ -2,6 +2,7 @@ import { Award, Home, RotateCcw } from 'lucide-react';
 import { motion } from 'motion/react';
 import { ACHIEVEMENT_BY_ID } from '../game/config/achievements';
 import { OPERATOR_BY_ID } from '../game/config/operators';
+import { STAGE_BY_ID } from '../game/config/stages';
 import { UPGRADE_BY_ID } from '../game/config/upgrades';
 import { getOperatorBestRecord } from '../game/storage/bestRecord';
 import type { PersonalBest, RunRankGrade, RunSummary, UpgradeId } from '../game/types';
@@ -70,7 +71,10 @@ export function GameOverModal({ summary, best, onRestart, onMainMenu }: GameOver
 
         <div className="text-center">
           <div className="font-mono text-[10px] font-semibold tracking-[0.22em] text-[#C24B45] uppercase">
-            Perimeter Breached // {summary.callsign} ({op.name})
+            {summary.gameMode === 'campaign'
+              ? `${STAGE_BY_ID[summary.stageReached].code} (${STAGE_BY_ID[summary.stageReached].name}) // `
+              : 'Endless Survival // '}
+            {summary.callsign} ({op.name})
           </div>
           <h2
             id="gameover-title"

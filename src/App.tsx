@@ -1,10 +1,15 @@
+import { AnimatePresence } from 'motion/react';
 import type Phaser from 'phaser';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CampaignSelectModal } from './components/CampaignSelectModal';
+import { CampaignVictoryModal } from './components/CampaignVictoryModal';
 import { GameOverModal } from './components/GameOverModal';
 import { HudOverlay } from './components/HudOverlay';
 import { LevelUpModal } from './components/LevelUpModal';
 import { MainMenu } from './components/MainMenu';
 import { PauseModal } from './components/PauseModal';
+import { StageBriefingModal } from './components/StageBriefingModal';
+import { StageClearModal } from './components/StageClearModal';
 import { soundEngine } from './game/audio/SoundEngine';
 import { getXpRequiredForLevel } from './game/config/constants';
 import { OPERATOR_BY_ID } from './game/config/operators';
@@ -12,6 +17,7 @@ import { createLastStandGame } from './game/createGame';
 import { gameEvents } from './game/events/gameEvents';
 import { loadAchievementStore } from './game/storage/achievements';
 import { loadPersonalBest } from './game/storage/bestRecord';
+import { loadCampaignProgress, resetCampaignProgress } from './game/storage/campaign';
 import {
   loadPlayerProfile,
   saveEquippedCosmetics,
@@ -24,7 +30,9 @@ import type {
   AchievementId,
   AchievementStore,
   BestiaryId,
+  CampaignProgressStore,
   ChassisSkinId,
+  GameMode,
   GameScreen,
   HudAnnouncement,
   HudSnapshot,
@@ -33,6 +41,8 @@ import type {
   PlayerProfile,
   ReactorEffectId,
   RunSummary,
+  StageClearSummary,
+  StageId,
   UpgradeChoice,
   UpgradeId,
   VisualSettings,
@@ -41,9 +51,11 @@ import type {
 function createInitialHud(
   combatMode: VisualSettings['combatMode'],
   operatorId: OperatorId,
+  gameMode: GameMode = 'endless',
 ): HudSnapshot {
   const op = OPERATOR_BY_ID[operatorId];
   return {
+    gameMode,
     operatorId,
     hp: op.stats.hp,
     maxHp: op.stats.maxHp,
@@ -66,6 +78,7 @@ function createInitialHud(
     hasCollectedXp: false,
     upgrades: {},
     boss: null,
+    stageObjective: null,
   };
 }
 
@@ -78,7 +91,11 @@ export default function App() {
   const [visualSettings, setVisualSettings] = useState<VisualSettings>(() => loadVisualSettings());
   const [profile, setProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
   const [achievements, setAchievements] = useState<AchievementStore>(() => loadAchievementStore());
+  const [campaign, setCampaign] = useState<CampaignProgressStore>(() => loadCampaignProgress());
   const [screen, setScreen] = useState<GameScreen>('MENU');
+  const [selectedStageId, setSelectedStageId] = useState<StageId>(1);
+  const [briefingPreserveBuild, setBriefingPreserveBuild] = useState(false);
+  const [stageClearSummary, setStageClearSummary] = useState<StageClearSummary | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(() =>
     createInitialHud(loadVisualSettings().combatMode, loadPlayerProfile().selectedOperator),
   );
@@ -151,6 +168,7 @@ export default function App() {
         setAchievementBanner(null);
         setBest(loadPersonalBest());
         setAchievements(loadAchievementStore());
+        setCampaign(loadCampaignProgress());
       }),
       gameEvents.on('game:hud', (snapshot) => {
         setHud(snapshot);
@@ -176,6 +194,21 @@ export default function App() {
         setLevelUpNumber(level);
         setLevelChoices(choices);
         setScreen('LEVEL_UP');
+      }),
+      gameEvents.on('game:stage-clear', (summary) => {
+        setStageClearSummary(summary);
+        setAnnouncement(null);
+        setCampaign(loadCampaignProgress());
+        setAchievements(loadAchievementStore());
+        setScreen('STAGE_CLEAR');
+      }),
+      gameEvents.on('game:campaign-victory', (summary) => {
+        setRunSummary(summary);
+        setAnnouncement(null);
+        setCampaign(loadCampaignProgress());
+        setBest(loadPersonalBest());
+        setAchievements(loadAchievementStore());
+        setScreen('CAMPAIGN_VICTORY');
       }),
       gameEvents.on('game:over', (summary) => {
         setRunSummary(summary);
@@ -222,17 +255,56 @@ export default function App() {
     };
   }, []);
 
-  const handleStart = useCallback(() => {
+  const handleStartEndless = useCallback(() => {
     if (!engineReadyRef.current) {
       pendingStartRef.current = true;
       return;
     }
-    setHud(createInitialHud(visualSettings.combatMode, profile.selectedOperator));
+    setHud(createInitialHud(visualSettings.combatMode, profile.selectedOperator, 'endless'));
+    setRunSummary(null);
+    setStageClearSummary(null);
+    setAnnouncement(null);
+    setScreen('PLAYING');
+    gameEvents.emit('cmd:start-endless');
+  }, [visualSettings.combatMode, profile.selectedOperator]);
+
+  const handleOpenCampaign = useCallback(() => {
+    setCampaign(loadCampaignProgress());
+    setScreen('STAGE_SELECT');
+  }, []);
+
+  const handleSelectCampaignStage = useCallback((stageId: StageId) => {
+    setSelectedStageId(stageId);
+    setBriefingPreserveBuild(false);
+    setScreen('BRIEFING');
+  }, []);
+
+  const handleResetCampaign = useCallback(() => {
+    setCampaign(resetCampaignProgress());
+  }, []);
+
+  const handleDeployBriefingStage = useCallback(() => {
+    if (!engineReadyRef.current) return;
     setRunSummary(null);
     setAnnouncement(null);
     setScreen('PLAYING');
-    gameEvents.emit('cmd:start');
-  }, [visualSettings.combatMode, profile.selectedOperator]);
+    if (briefingPreserveBuild) {
+      setStageClearSummary(null);
+      gameEvents.emit('cmd:next-stage');
+    } else {
+      setStageClearSummary(null);
+      setHud(createInitialHud(visualSettings.combatMode, profile.selectedOperator, 'campaign'));
+      gameEvents.emit('cmd:start-campaign', { stageId: selectedStageId, preserveBuild: false });
+    }
+  }, [briefingPreserveBuild, selectedStageId, visualSettings.combatMode, profile.selectedOperator]);
+
+  const handleContinueFromStageClear = useCallback(() => {
+    if (!stageClearSummary?.nextStage) return;
+    soundEngine.playUiClick();
+    setSelectedStageId(stageClearSummary.nextStage);
+    setBriefingPreserveBuild(true);
+    setScreen('BRIEFING');
+  }, [stageClearSummary]);
 
   const handlePause = useCallback(() => {
     gameEvents.emit('cmd:pause');
@@ -386,9 +458,10 @@ export default function App() {
     handleResume,
     handleSelectUpgrade,
     handleActivateAbility,
-    handleStart,
     handleRestart,
   ]);
+
+  const showActiveHud = screen === 'PLAYING' || screen === 'LEVEL_UP' || screen === 'PAUSED';
 
   return (
     <div
@@ -410,7 +483,7 @@ export default function App() {
       />
 
       {/* Gameplay HUD */}
-      {screen !== 'MENU' && (
+      {showActiveHud && (
         <HudOverlay
           hud={hud}
           callsign={profile.callsign}
@@ -434,11 +507,13 @@ export default function App() {
           best={best}
           profile={profile}
           achievements={achievements}
+          campaign={campaign}
           muted={muted}
           volume={volume}
           isFullscreen={isFullscreen}
           visualSettings={visualSettings}
-          onPlay={handleStart}
+          onOpenCampaign={handleOpenCampaign}
+          onPlayEndless={handleStartEndless}
           onSaveCallsign={handleSaveCallsign}
           onSelectOperator={handleSelectOperator}
           onEquipCosmetics={handleEquipCosmetics}
@@ -449,6 +524,61 @@ export default function App() {
           onUpdateVisualSettings={handleUpdateVisualSettings}
         />
       )}
+
+      {/* Campaign Stage Selection & Mission Briefing */}
+      <AnimatePresence>
+        {screen === 'STAGE_SELECT' && (
+          <CampaignSelectModal
+            key="campaign-select"
+            campaign={campaign}
+            activeOperator={OPERATOR_BY_ID[profile.selectedOperator]}
+            onSelectStage={handleSelectCampaignStage}
+            onResetProgress={handleResetCampaign}
+            onClose={handleMainMenu}
+          />
+        )}
+
+        {screen === 'BRIEFING' && (
+          <StageBriefingModal
+            key={`briefing-${selectedStageId}`}
+            stageId={selectedStageId}
+            operator={OPERATOR_BY_ID[profile.selectedOperator]}
+            preserveBuild={briefingPreserveBuild}
+            onDeploy={handleDeployBriefingStage}
+            onBack={() => {
+              soundEngine.playUiClick();
+              if (briefingPreserveBuild && stageClearSummary) {
+                setScreen('STAGE_CLEAR');
+              } else {
+                setScreen('STAGE_SELECT');
+              }
+            }}
+          />
+        )}
+
+        {screen === 'STAGE_CLEAR' && stageClearSummary && (
+          <StageClearModal
+            key={`stage-clear-${stageClearSummary.completedStage}`}
+            summary={stageClearSummary}
+            onContinueNextStage={handleContinueFromStageClear}
+            onMainMenu={handleMainMenu}
+          />
+        )}
+
+        {screen === 'CAMPAIGN_VICTORY' && runSummary && (
+          <CampaignVictoryModal
+            key="campaign-victory"
+            summary={runSummary}
+            onRestartCampaign={() => {
+              setSelectedStageId(1);
+              setBriefingPreserveBuild(false);
+              setScreen('BRIEFING');
+            }}
+            onStartEndless={handleStartEndless}
+            onMainMenu={handleMainMenu}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Level-Up Equipment Module Selection Modal */}
       {screen === 'LEVEL_UP' && (

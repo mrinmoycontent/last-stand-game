@@ -5,7 +5,7 @@ interface CreditsModalProps {
   onClose: () => void;
 }
 
-export const GAME_VERSION = 'v1.5.0';
+export const GAME_VERSION = 'v1.6.0';
 
 export function CreditsModal({ onClose }: CreditsModalProps) {
   return (

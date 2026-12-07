@@ -10,6 +10,7 @@ import {
 } from '../config/constants';
 import { getChassisSkinById, getReactorEffectById } from '../config/cosmetics';
 import { OPERATOR_BY_ID } from '../config/operators';
+import { STAGE_BY_ID } from '../config/stages';
 import { applyUpgradeToStats, rollUpgradeChoices } from '../config/upgrades';
 import { gameEvents } from '../events/gameEvents';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../storage/achievements';
 import { updatePersonalBest } from '../storage/bestRecord';
 import { recordBestiaryDefeat, recordBestiaryEncounter } from '../storage/bestiary';
+import { recordStageCompletion } from '../storage/campaign';
 import { loadPlayerProfile } from '../storage/profile';
 import { loadVisualSettings } from '../storage/settings';
 import { calculateRunScore } from '../utils/format';
@@ -28,12 +30,16 @@ import type {
   ChassisSkinId,
   EnemyArchetypeConfig,
   EnemyKind,
+  EnvironmentTheme,
+  GameMode,
   GameScreen,
   HudAnnouncement,
   HudSnapshot,
   OperatorId,
   PlayerStats,
   ReactorEffectId,
+  StageId,
+  StageObjectiveHud,
   UpgradeId,
   VisualSettings,
 } from '../types';
@@ -42,6 +48,7 @@ interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   enemyKind: EnemyKind;
   isElite: boolean;
   isBoss: boolean;
+  isStageTarget: boolean;
   hp: number;
   maxHp: number;
   moveSpeed: number;
@@ -106,6 +113,19 @@ interface AmbientDrifter {
 
 export class GameScene extends Phaser.Scene {
   private runState: GameScreen = 'MENU';
+
+  // Environment & Stage Architecture
+  private gameMode: GameMode = 'campaign';
+  private currentStageId: StageId = 1;
+  private currentEnvironment: EnvironmentTheme = 'foundry';
+  private stageElapsedMs = 0;
+  private stageWavePhase: 1 | 2 = 1;
+  private stageObjectiveSpawned = false;
+  private stageObjectiveDefeated = 0;
+  private stageObjectiveTargetCount = 1;
+  private stageBonusScore = 0;
+  private environmentProps: Phaser.GameObjects.Image[] = [];
+  private animatedProps: Phaser.GameObjects.Image[] = [];
 
   // World visuals
   private arenaFloor!: Phaser.GameObjects.TileSprite;
@@ -236,53 +256,51 @@ export class GameScene extends Phaser.Scene {
     gameEvents.emit('game:ready');
   }
 
-  private createArenaEnvironment(): void {
+  private applyEnvironmentTheme(theme: EnvironmentTheme): void {
+    this.currentEnvironment = theme;
     const cx = ARENA.width / 2;
     const cy = ARENA.height / 2;
 
-    this.arenaFloor = this.add
-      .tileSprite(cx, cy, ARENA.width, ARENA.height, 'arena-grid-tile')
-      .setDepth(0);
+    this.arenaFloor.setTexture(`arena-floor-${theme}`);
+    this.reactorRing.setTexture(`arena-center-${theme}`);
 
-    // Sunken central mechanical reactor assembly
-    this.reactorTurbine = this.add
-      .image(cx, cy, 'arena-reactor-turbine')
-      .setDepth(1)
-      .setAlpha(0.75);
+    for (const prop of this.environmentProps) {
+      prop.destroy();
+    }
+    this.environmentProps = [];
+    this.animatedProps = [];
 
-    this.reactorRing = this.add
-      .image(cx, cy, 'arena-reactor-ring')
-      .setDepth(2)
-      .setAlpha(0.95);
-
-    this.arenaBorderGraphics = this.add.graphics().setDepth(3);
     const pad = ARENA.borderPadding;
     const innerW = ARENA.width - pad * 2;
     const innerH = ARENA.height - pad * 2;
+    const inset = pad + 14;
+    const bracketLen = 54;
 
-    // Dark recessed outer bulkhead outside playable perimeter
+    const accentByTheme: Record<EnvironmentTheme, number> = {
+      foundry: PALETTE.amberMain,
+      cooling: PALETTE.cyanMain,
+      containment: PALETTE.violetMain,
+      vault: PALETTE.redMain,
+    };
+    const accent = accentByTheme[theme];
+
+    this.arenaBorderGraphics.clear();
     this.arenaBorderGraphics.fillStyle(0x07080b, 0.92);
     this.arenaBorderGraphics.fillRect(0, 0, ARENA.width, pad);
     this.arenaBorderGraphics.fillRect(0, ARENA.height - pad, ARENA.width, pad);
     this.arenaBorderGraphics.fillRect(0, pad, pad, innerH);
     this.arenaBorderGraphics.fillRect(ARENA.width - pad, pad, pad, innerH);
 
-    // Steel perimeter safety rail & subtle warm-amber warning border
-    this.arenaBorderGraphics.lineStyle(5, PALETTE.steelMid, 0.75);
+    this.arenaBorderGraphics.lineStyle(5, PALETTE.steelMid, 0.78);
     this.arenaBorderGraphics.strokeRect(pad, pad, innerW, innerH);
-
-    this.arenaBorderGraphics.lineStyle(1.5, PALETTE.amberMain, 0.45);
+    this.arenaBorderGraphics.lineStyle(1.8, accent, 0.52);
     this.arenaBorderGraphics.strokeRect(pad + 2, pad + 2, innerW - 4, innerH - 4);
 
-    // Concentric subtle facility sector rings
-    this.arenaBorderGraphics.lineStyle(1, PALETTE.ivoryMuted, 0.045);
+    this.arenaBorderGraphics.lineStyle(1, accent, 0.08);
     this.arenaBorderGraphics.strokeCircle(cx, cy, 460);
     this.arenaBorderGraphics.strokeCircle(cx, cy, 780);
 
-    // Tactical corner brackets & warning beacons along perimeter
-    const bracketLen = 54;
-    const inset = pad + 14;
-    this.arenaBorderGraphics.lineStyle(2, PALETTE.amberMain, 0.55);
+    this.arenaBorderGraphics.lineStyle(2, accent, 0.62);
     this.arenaBorderGraphics.lineBetween(inset, inset, inset + bracketLen, inset);
     this.arenaBorderGraphics.lineBetween(inset, inset, inset, inset + bracketLen);
     this.arenaBorderGraphics.lineBetween(ARENA.width - inset - bracketLen, inset, ARENA.width - inset, inset);
@@ -301,6 +319,144 @@ export class GameScene extends Phaser.Scene {
       ARENA.width - inset,
       ARENA.height - inset,
     );
+
+    const addProp = (
+      x: number,
+      y: number,
+      key: string,
+      opts?: { angle?: number; alpha?: number; animated?: boolean; depth?: number; scale?: number },
+    ) => {
+      const img = this.add
+        .image(x, y, key)
+        .setDepth(opts?.depth ?? 2)
+        .setAlpha(opts?.alpha ?? 0.92);
+      if (opts?.angle !== undefined) img.setRotation(opts.angle);
+      if (opts?.scale !== undefined) img.setScale(opts.scale);
+      this.environmentProps.push(img);
+      if (opts?.animated) {
+        this.animatedProps.push(img);
+      }
+      return img;
+    };
+
+    const addLightPool = (x: number, y: number, tint: number, scale = 9.5, alpha = 0.14) => {
+      const glow = this.add
+        .image(x, y, 'particle-glow')
+        .setDepth(2)
+        .setTint(tint)
+        .setScale(scale)
+        .setAlpha(alpha);
+      this.environmentProps.push(glow);
+    };
+
+    if (theme === 'foundry') {
+      // Industrial conveyors + molten crucibles + amber warning pools
+      for (const [x, y] of [
+        [cx - 480, cy - 230],
+        [cx + 480, cy - 230],
+        [cx - 480, cy + 230],
+        [cx + 480, cy + 230],
+      ]) {
+        addProp(x, y, 'prop-foundry-conveyor');
+      }
+      for (const [x, y] of [
+        [cx - 350, cy - 460],
+        [cx + 350, cy - 460],
+        [cx - 350, cy + 460],
+        [cx + 350, cy + 460],
+      ]) {
+        addLightPool(x, y, PALETTE.amberMain, 10, 0.16);
+        addProp(x, y, 'prop-foundry-smelter');
+      }
+    } else if (theme === 'cooling') {
+      // Narrower parallel coolant pipe lanes + spinning cryo fans + teal mist pools
+      for (const [x, y] of [
+        [cx - 340, cy - 220],
+        [cx + 340, cy - 220],
+        [cx - 340, cy + 220],
+        [cx + 340, cy + 220],
+        [cx - 720, cy - 220],
+        [cx + 720, cy - 220],
+        [cx - 720, cy + 220],
+        [cx + 720, cy + 220],
+      ]) {
+        addProp(x, y, 'prop-cooling-pipe');
+      }
+      for (const [x, y] of [
+        [cx - 480, cy],
+        [cx + 480, cy],
+        [cx, cy - 470],
+        [cx, cy + 470],
+      ]) {
+        addLightPool(x, y, PALETTE.cyanMain, 11, 0.16);
+        addProp(x, y, 'prop-cooling-fan', { animated: true });
+      }
+    } else if (theme === 'containment') {
+      // Radial violet conduits + deflection barriers + violet energy pools
+      for (const [x, y, angle] of [
+        [cx - 380, cy - 380, Math.PI / 4],
+        [cx + 380, cy - 380, -Math.PI / 4],
+        [cx - 380, cy + 380, -Math.PI / 4],
+        [cx + 380, cy + 380, Math.PI / 4],
+      ]) {
+        addLightPool(x, y, PALETTE.violetMain, 11, 0.18);
+        addProp(x, y, 'prop-containment-conduit', { angle });
+      }
+      for (const [x, y, angle] of [
+        [cx, cy - 430, 0],
+        [cx, cy + 430, 0],
+        [cx - 430, cy, Math.PI / 2],
+        [cx + 430, cy, Math.PI / 2],
+      ]) {
+        addProp(x, y, 'prop-containment-barrier', { angle });
+      }
+    } else {
+      // Warden Vault: Massive perimeter armored blast doors + dual amber/violet lighting
+      for (const [x, y, angle] of [
+        [cx, cy - 580, 0],
+        [cx, cy + 580, 0],
+        [cx - 580, cy, Math.PI / 2],
+        [cx + 580, cy, Math.PI / 2],
+      ]) {
+        addLightPool(x, y, PALETTE.redMain, 12, 0.15);
+        addProp(x, y, 'prop-vault-door', { angle });
+      }
+      for (const [x, y, angle, tint] of [
+        [cx - 420, cy - 420, Math.PI / 4, PALETTE.amberMain],
+        [cx + 420, cy - 420, -Math.PI / 4, PALETTE.violetMain],
+        [cx - 420, cy + 420, -Math.PI / 4, PALETTE.violetMain],
+        [cx + 420, cy + 420, Math.PI / 4, PALETTE.amberMain],
+      ]) {
+        addLightPool(x, y, tint, 11, 0.16);
+        addProp(x, y, 'prop-containment-conduit', { angle });
+      }
+    }
+  }
+
+  private createArenaEnvironment(): void {
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+
+    this.arenaFloor = this.add
+      .tileSprite(cx, cy, ARENA.width, ARENA.height, 'arena-floor-foundry')
+      .setDepth(0);
+
+    // Sunken central mechanical reactor assembly
+    this.reactorTurbine = this.add
+      .image(cx, cy, 'arena-reactor-turbine')
+      .setDepth(1)
+      .setAlpha(0.75);
+
+    this.reactorRing = this.add
+      .image(cx, cy, 'arena-center-foundry')
+      .setDepth(2)
+      .setAlpha(0.95);
+
+    this.arenaBorderGraphics = this.add.graphics().setDepth(3);
+    this.applyEnvironmentTheme('foundry');
+
+    const pad = ARENA.borderPadding;
+    const inset = pad + 14;
 
     const beaconPoints: Array<[number, number]> = [
       [inset + 8, inset + 8],
@@ -576,12 +732,28 @@ export class GameScene extends Phaser.Scene {
       gameEvents.on('cmd:start', () => {
         soundEngine.unlock();
         soundEngine.playUiClick();
-        this.startNewRun();
+        this.startNewRun('endless', 1, false);
+      }),
+      gameEvents.on('cmd:start-endless', () => {
+        soundEngine.unlock();
+        soundEngine.playUiClick();
+        this.startNewRun('endless', 1, false);
+      }),
+      gameEvents.on('cmd:start-campaign', ({ stageId, preserveBuild }) => {
+        soundEngine.unlock();
+        soundEngine.playUiClick();
+        this.startNewRun('campaign', stageId, preserveBuild);
+      }),
+      gameEvents.on('cmd:next-stage', () => {
+        soundEngine.unlock();
+        soundEngine.playUiClick();
+        const nextStage = Math.min(4, this.currentStageId + 1) as StageId;
+        this.startNewRun('campaign', nextStage, true);
       }),
       gameEvents.on('cmd:restart', () => {
         soundEngine.unlock();
         soundEngine.playUiClick();
-        this.startNewRun();
+        this.startNewRun(this.gameMode, this.gameMode === 'campaign' ? this.currentStageId : 1, false);
       }),
       gameEvents.on('cmd:pause', () => {
         if (this.runState === 'PLAYING') {
@@ -613,6 +785,7 @@ export class GameScene extends Phaser.Scene {
           ambienceVolume: nextSettings.ambienceVolume,
           musicVolume: nextSettings.musicVolume,
         });
+        this.applyOperatorVisuals();
         this.emitHudSnapshot(true);
       }),
       gameEvents.on('cmd:callsign', (nextCallsign) => {
@@ -693,6 +866,7 @@ export class GameScene extends Phaser.Scene {
     this.clearActiveEntities();
     this.resetKeyStates();
     soundEngine.setAmbientActive(false);
+    this.applyEnvironmentTheme('foundry');
 
     this.runState = 'MENU';
     this.player.setVisible(false);
@@ -708,34 +882,68 @@ export class GameScene extends Phaser.Scene {
     gameEvents.emit('game:menu');
   }
 
-  private startNewRun(): void {
+  private startNewRun(
+    mode: GameMode = 'endless',
+    stageId: StageId = 1,
+    preserveBuild = false,
+  ): void {
     this.physics.world.resume();
     this.tweens.resumeAll();
     this.clearActiveEntities();
     this.resetKeyStates();
     this.setAmbientVisible(false);
 
+    this.gameMode = mode;
+    this.currentStageId = mode === 'campaign' ? stageId : 1;
+    this.stageElapsedMs = 0;
+    this.stageWavePhase = 1;
+    this.stageObjectiveSpawned = false;
+    this.stageObjectiveDefeated = 0;
+    this.stageObjectiveTargetCount = 1;
+
+    const stageDef = STAGE_BY_ID[this.currentStageId];
+    this.applyEnvironmentTheme(mode === 'campaign' ? stageDef.environment : 'foundry');
+
     const profile = loadPlayerProfile();
     this.callsign = profile.callsign;
-    this.operatorId = profile.selectedOperator;
     this.chassisSkin = profile.chassisSkin;
     this.reactorEffect = profile.reactorEffect;
-    const op = OPERATOR_BY_ID[this.operatorId];
 
-    // Reset stats and run progression from selected operator
-    this.stats = { ...op.stats };
-    this.acquiredUpgrades = {};
-    this.xp = 0;
-    this.level = 1;
-    this.xpToNext = getXpRequiredForLevel(1);
-    this.kills = 0;
-    this.elitesDefeated = 0;
-    this.bossDefeats = 0;
+    if (!preserveBuild) {
+      this.operatorId = profile.selectedOperator;
+      const op = OPERATOR_BY_ID[this.operatorId];
+      this.stats = { ...op.stats };
+      this.acquiredUpgrades = {};
+      this.xp = 0;
+      this.level = 1;
+      this.xpToNext = getXpRequiredForLevel(1);
+      this.kills = 0;
+      this.elitesDefeated = 0;
+      this.bossDefeats = 0;
+      this.stageBonusScore = 0;
+      this.elapsedMs = 0;
+      this.runUnlockedAchievements.clear();
+      this.hasMoved = false;
+      this.hasFired = false;
+      this.hasCollectedXp = false;
+
+      // Balanced starter boost when launching directly into later unlocked campaign stages solo
+      if (mode === 'campaign' && stageId > 1) {
+        const tierBoost = stageId - 1;
+        this.level = 1 + tierBoost * 2;
+        this.xpToNext = getXpRequiredForLevel(this.level);
+        this.stats.damage += tierBoost * 7;
+        this.stats.fireRateMs = Math.max(220, this.stats.fireRateMs - tierBoost * 38);
+        this.stats.maxHp += tierBoost * 15;
+        this.stats.hp = this.stats.maxHp;
+      }
+    }
+
+    const op = OPERATOR_BY_ID[this.operatorId];
     this.lastBossWaveSpawned = 0;
-    this.lastAnnouncedWave = 1;
-    this.elapsedMs = 0;
+    this.lastAnnouncedWave = mode === 'campaign' ? stageDef.waveStart : 1;
     this.simTimeMs = 0;
-    this.spawnTimerMs = 550; // Quick, approachable initial engagement
+    this.spawnTimerMs = 550;
     this.eliteSpawnTimerMs = 42000;
     this.fireCooldownMs = 0;
     this.abilityCooldownMs = 0;
@@ -743,14 +951,10 @@ export class GameScene extends Phaser.Scene {
     this.dashHitEnemies.clear();
     this.droneOrbitAngle = 0;
     this.droneFireCooldownMs = 0;
-    this.runUnlockedAchievements.clear();
     this.invulnerableUntilMs = 0;
     this.hudEmitAccumulatorMs = 0;
     this.turretRecoilOffset = 0;
     this.manualAimAngle = 0;
-    this.hasMoved = false;
-    this.hasFired = false;
-    this.hasCollectedXp = false;
 
     soundEngine.setMusicEnabled(this.visualSettings.musicEnabled);
     soundEngine.setVolumes({
@@ -759,8 +963,8 @@ export class GameScene extends Phaser.Scene {
       musicVolume: this.visualSettings.musicVolume,
     });
     soundEngine.updateEnvironmentState({
-      wave: 1,
-      hpRatio: 1,
+      wave: mode === 'campaign' ? stageDef.waveStart : 1,
+      hpRatio: this.stats.hp / Math.max(1, this.stats.maxHp),
       eliteActive: false,
       bossPhase: 0,
     });
@@ -794,18 +998,28 @@ export class GameScene extends Phaser.Scene {
     // Restrained reactor activation pulse ring
     this.spawnRingPulse(cx, cy, this.getReactorAccentColor(), 20, 125, 340);
 
-    // Spawn a small welcoming vanguard outside camera edges so action begins promptly
+    // Initial perimeter enemies match stage allowed archetypes
+    const starterKind: EnemyKind =
+      mode === 'campaign' ? stageDef.allowedEnemies[0] ?? 'stalker' : 'stalker';
     for (let i = 0; i < 3; i += 1) {
-      this.spawnEnemy('stalker', false);
+      this.spawnEnemy(starterKind, false);
     }
 
     this.runState = 'PLAYING';
     this.processAchievementResult(recordLiveAchievementProgress({ runStarted: true }));
-    this.emitAnnouncement(
-      `WAVE 01 // ${op.name.toUpperCase()} DEPLOYED`,
-      `${op.abilityName} ready [Shift / E / RMB]`,
-      'teal',
-    );
+    if (mode === 'campaign') {
+      this.emitAnnouncement(
+        `${stageDef.code} // ${stageDef.name.toUpperCase()}`,
+        stageDef.objectiveTitle,
+        stageDef.id === 4 ? 'crimson' : stageDef.id === 3 ? 'violet' : 'teal',
+      );
+    } else {
+      this.emitAnnouncement(
+        `WAVE 01 // ${op.name.toUpperCase()} DEPLOYED`,
+        `${op.abilityName} ready [Shift / E / RMB]`,
+        'teal',
+      );
+    }
     this.emitHudSnapshot(true);
   }
 
@@ -817,6 +1031,12 @@ export class GameScene extends Phaser.Scene {
   private applyOperatorVisuals(): void {
     const op = OPERATOR_BY_ID[this.operatorId];
     this.player.setTexture(op.chassisTexture);
+    if (this.visualSettings.reducedMotion) {
+      this.player.stop();
+      this.player.setFrame(0);
+    } else {
+      this.player.play(`anim-player-${op.id}`, true);
+    }
     this.playerTurret.setTexture(op.turretTexture);
 
     const skin = getChassisSkinById(this.chassisSkin);
@@ -911,38 +1131,19 @@ export class GameScene extends Phaser.Scene {
     this.emitHudSnapshot(true);
   }
 
-  private triggerGameOver(): void {
-    if (this.runState === 'GAME_OVER') return;
-    this.runState = 'GAME_OVER';
-    soundEngine.setAmbientActive(false);
-
-    soundEngine.playGameOver();
-    this.applyControlledShake(280, 0.01);
-
-    // Restrained mechanical explosion at player position (scorch smoke + amber metallic sparks)
-    this.smokeEmitter.setParticleTint(0x282e38);
-    this.smokeEmitter.explode(14, this.player.x, this.player.y);
-    this.sparkEmitter.setParticleTint(PALETTE.amberCore);
-    this.sparkEmitter.explode(26, this.player.x, this.player.y);
-    this.glowEmitter.setParticleTint(PALETTE.amberMain);
-    this.glowEmitter.explode(8, this.player.x, this.player.y);
-    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.amberMain, 16, 175, 420);
-
-    this.player.setVisible(false);
-    this.playerReactorCore.setVisible(false);
-    this.playerTurret.setVisible(false);
-    this.playerPoolLight.setVisible(false);
-    this.engineerDrone.setVisible(false);
-    this.targetReticle.setVisible(false);
-    this.manualAimReticle.setVisible(false);
-    this.worldHudGraphics.clear();
-
-    const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
-    const wave = this.getCurrentWave();
-    const score =
+  private computeTotalScore(elapsedSeconds: number): number {
+    return (
       calculateRunScore(elapsedSeconds, this.kills, this.level) +
       this.elitesDefeated * 150 +
-      this.bossDefeats * 1500;
+      this.bossDefeats * 1500 +
+      this.stageBonusScore
+    );
+  }
+
+  private buildRunSummary() {
+    const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
+    const wave = this.getCurrentWave();
+    const score = this.computeTotalScore(elapsedSeconds);
     const {
       isNewBestTime,
       isNewBestKills,
@@ -975,10 +1176,9 @@ export class GameScene extends Phaser.Scene {
       elitesDefeated: this.elitesDefeated,
     });
 
-    this.physics.world.pause();
-    this.resetKeyStates();
-
-    gameEvents.emit('game:over', {
+    return {
+      gameMode: this.gameMode,
+      stageReached: this.currentStageId,
       callsign: this.callsign,
       operatorId: this.operatorId,
       elapsedSeconds,
@@ -995,7 +1195,102 @@ export class GameScene extends Phaser.Scene {
       isNewBestScore,
       isNewBestWave,
       isNewOperatorBestScore,
+    };
+  }
+
+  private handleStageCleared(): void {
+    if (this.runState !== 'PLAYING' || this.gameMode !== 'campaign') return;
+
+    const stageDef = STAGE_BY_ID[this.currentStageId];
+    this.stageBonusScore += stageDef.completionBonus;
+
+    // Vaporize remaining non-target enemies cleanly on stage clear
+    const leftovers = this.enemies.getChildren() as EnemyEntity[];
+    for (let i = leftovers.length - 1; i >= 0; i -= 1) {
+      const rem = leftovers[i];
+      if (rem.active) {
+        this.spawnRingPulse(rem.x, rem.y, PALETTE.cyanMain, 8, 42, 220);
+        rem.destroy();
+      }
+    }
+    this.enemyProjectiles.clear(true, true);
+
+    const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
+    const totalScore = this.computeTotalScore(elapsedSeconds);
+    const { unlockedNextStage } = recordStageCompletion(this.currentStageId, totalScore);
+
+    this.physics.world.pause();
+    this.resetKeyStates();
+    soundEngine.setAmbientActive(false);
+
+    if (this.currentStageId === 4) {
+      this.runState = 'CAMPAIGN_VICTORY';
+      soundEngine.playBossDefeat();
+      gameEvents.emit('game:campaign-victory', this.buildRunSummary());
+      return;
+    }
+
+    this.runState = 'STAGE_CLEAR';
+    const hpBeforeRestore = Math.ceil(this.stats.hp);
+    const healAmount = Math.round(this.stats.maxHp * stageDef.healRestoreRatio);
+    this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + healAmount);
+    const hpAfterRestore = Math.ceil(this.stats.hp);
+    soundEngine.playLevelUp();
+
+    gameEvents.emit('game:stage-clear', {
+      completedStage: this.currentStageId,
+      nextStage: (this.currentStageId + 1) as StageId,
+      stageName: stageDef.name,
+      environment: stageDef.environment,
+      operatorId: this.operatorId,
+      callsign: this.callsign,
+      hpBeforeRestore,
+      hpAfterRestore,
+      maxHp: this.stats.maxHp,
+      hpRestored: Math.max(0, hpAfterRestore - hpBeforeRestore),
+      stageBonusScore: stageDef.completionBonus,
+      totalScore,
+      kills: this.kills,
+      elitesDefeated: this.elitesDefeated,
+      level: this.level,
+      wave: this.getCurrentWave(),
+      elapsedSeconds,
+      unlockedNextStage,
+      upgrades: { ...this.acquiredUpgrades },
     });
+  }
+
+  private triggerGameOver(): void {
+    if (this.runState === 'GAME_OVER') return;
+    this.runState = 'GAME_OVER';
+    soundEngine.setAmbientActive(false);
+
+    soundEngine.playGameOver();
+    this.applyControlledShake(280, 0.01);
+
+    // Restrained mechanical explosion at player position (scorch smoke + amber metallic sparks)
+    this.smokeEmitter.setParticleTint(0x282e38);
+    this.smokeEmitter.explode(14, this.player.x, this.player.y);
+    this.sparkEmitter.setParticleTint(PALETTE.amberCore);
+    this.sparkEmitter.explode(26, this.player.x, this.player.y);
+    this.glowEmitter.setParticleTint(PALETTE.amberMain);
+    this.glowEmitter.explode(8, this.player.x, this.player.y);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.amberMain, 16, 175, 420);
+
+    this.player.setVisible(false);
+    this.playerReactorCore.setVisible(false);
+    this.playerTurret.setVisible(false);
+    this.playerPoolLight.setVisible(false);
+    this.engineerDrone.setVisible(false);
+    this.targetReticle.setVisible(false);
+    this.manualAimReticle.setVisible(false);
+    this.worldHudGraphics.clear();
+
+    const summary = this.buildRunSummary();
+    this.physics.world.pause();
+    this.resetKeyStates();
+
+    gameEvents.emit('game:over', summary);
   }
 
   update(_time: number, rawDelta: number): void {
@@ -1012,6 +1307,9 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.elapsedMs += delta;
+    if (this.gameMode === 'campaign') {
+      this.stageElapsedMs += delta;
+    }
     this.simTimeMs += delta;
 
     this.updateEnvironmentAnimations(delta, this.simTimeMs);
@@ -1043,6 +1341,10 @@ export class GameScene extends Phaser.Scene {
 
     // Subtle slow rotation of central sunken reactor turbine
     this.reactorTurbine.rotation += dt * 0.22;
+
+    for (let i = 0; i < this.animatedProps.length; i += 1) {
+      this.animatedProps[i].rotation += dt * (i % 2 === 0 ? 1.35 : -1.15);
+    }
 
     // Restrained perimeter warning beacon pulse
     const pulse = 0.14 + (Math.sin(clockMs * 0.0022) * 0.5 + 0.5) * 0.2;
@@ -1354,6 +1656,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   private getCurrentWave(): number {
+    if (this.gameMode === 'campaign') {
+      const stageDef = STAGE_BY_ID[this.currentStageId];
+      return this.stageWavePhase === 1 ? stageDef.waveStart : stageDef.waveEnd;
+    }
     return Math.floor(this.elapsedMs / 30000) + 1;
   }
 
@@ -1372,6 +1678,70 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateWaveProgression(delta: number): void {
+    if (this.gameMode === 'campaign') {
+      const stageDef = STAGE_BY_ID[this.currentStageId];
+      if (this.stageWavePhase === 1 && this.stageElapsedMs >= stageDef.waveDurationMs) {
+        this.stageWavePhase = 2;
+        soundEngine.playWaveAlert(true);
+        const midKind: EnemyKind =
+          stageDef.id >= 2 && stageDef.allowedEnemies.includes('brute')
+            ? 'brute'
+            : stageDef.allowedEnemies[stageDef.allowedEnemies.length - 1] ?? 'stalker';
+        this.spawnEnemy(midKind, false);
+        this.emitAnnouncement(
+          `${stageDef.code} // WAVE ${String(stageDef.waveEnd).padStart(2, '0')} ESCALATION`,
+          `Objective in progress: ${stageDef.objectiveTitle}`,
+          stageDef.id === 4 ? 'crimson' : stageDef.id === 3 ? 'violet' : 'amber',
+        );
+      }
+
+      if (!this.stageObjectiveSpawned && this.stageElapsedMs >= stageDef.waveDurationMs * 2) {
+        this.stageObjectiveSpawned = true;
+        this.stageObjectiveDefeated = 0;
+
+        if (stageDef.stageEndBoss === 'warden') {
+          this.stageObjectiveTargetCount = 1;
+          this.spawnWardenBoss(stageDef.waveEnd, true);
+        } else if (stageDef.stageEndBoss === 'elite_pack') {
+          this.stageObjectiveTargetCount = 2;
+          this.spawnEnemy('rusher', true, true);
+          this.spawnEnemy('brute', true, true);
+          soundEngine.playWaveAlert(true);
+          this.emitAnnouncement(
+            `${stageDef.code} FINALE // CONTAINMENT GUARD`,
+            'Neutralize both Overclocked Elites to stabilise the core',
+            'violet',
+          );
+        } else if (stageDef.stageEndBoss === 'elite_brute') {
+          this.stageObjectiveTargetCount = 1;
+          this.spawnEnemy('brute', true, true);
+          soundEngine.playWaveAlert(true);
+          this.emitAnnouncement(
+            `${stageDef.code} FINALE // COOLING COMMANDER`,
+            'Destroy the Elite Cryo Brute to restore tunnel flow',
+            'teal',
+          );
+        } else {
+          this.stageObjectiveTargetCount = 1;
+          this.spawnEnemy('stalker', true, true);
+          soundEngine.playWaveAlert(true);
+          this.emitAnnouncement(
+            `${stageDef.code} FINALE // RELAY OVERSEER`,
+            'Neutralize the Elite Stalker to secure Perimeter Relay',
+            'amber',
+          );
+        }
+      }
+
+      if (this.elapsedMs >= 300000 && !this.runUnlockedAchievements.has('five_minutes')) {
+        this.processAchievementResult(
+          recordLiveAchievementProgress({ elapsedSeconds: Math.floor(this.elapsedMs / 1000) }),
+        );
+      }
+      return;
+    }
+
+    // Endless Survival Mode wave logic (preserved faithfully)
     const wave = this.getCurrentWave();
     if (wave > this.lastAnnouncedWave) {
       this.lastAnnouncedWave = wave;
@@ -1381,7 +1751,7 @@ export class GameScene extends Phaser.Scene {
 
       if (wave >= 3 && wave % 3 === 0 && this.lastBossWaveSpawned !== wave && (!this.activeBoss || !this.activeBoss.active)) {
         this.lastBossWaveSpawned = wave;
-        this.spawnWardenBoss(wave);
+        this.spawnWardenBoss(wave, false);
       } else if (isMilestone) {
         const eliteKind: EnemyKind =
           wave >= 4 ? (wave % 2 === 0 ? 'brute' : 'rusher') : wave === 3 ? 'rusher' : 'stalker';
@@ -1400,7 +1770,6 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // Periodic elite deployments in mid/late waves
     if (this.elapsedMs >= 45000) {
       this.eliteSpawnTimerMs -= delta;
       if (this.eliteSpawnTimerMs <= 0) {
@@ -1430,24 +1799,57 @@ export class GameScene extends Phaser.Scene {
 
     const elapsedSec = this.elapsedMs / 1000;
     const wave = this.getCurrentWave();
-    // Balanced dynamic difficulty curve with sensible upper cap
-    const maxEnemies = Math.min(75, Math.round(14 + elapsedSec * 0.45 + (wave - 1) * 2.5));
+    const maxEnemies =
+      this.gameMode === 'campaign'
+        ? Math.min(48, Math.round(14 + this.currentStageId * 5 + this.stageWavePhase * 4))
+        : Math.min(75, Math.round(14 + elapsedSec * 0.45 + (wave - 1) * 2.5));
     const activeCount = this.enemies.countActive(true);
 
     if (activeCount < maxEnemies) {
-      const packSize = elapsedSec > 105 ? 3 : elapsedSec > 40 ? 2 : 1;
+      const packSize =
+        this.gameMode === 'campaign'
+          ? this.currentStageId >= 3 || this.stageWavePhase === 2
+            ? 2
+            : 1
+          : elapsedSec > 105
+            ? 3
+            : elapsedSec > 40
+              ? 2
+              : 1;
       const toSpawn = Math.min(packSize, maxEnemies - activeCount);
       for (let i = 0; i < toSpawn; i += 1) {
         this.spawnEnemy(this.pickEnemyKind(elapsedSec), false);
       }
     }
 
-    // Spawn interval tightens smoothly from 1350ms down to 320ms
-    const baseInterval = Math.max(320, 1350 - elapsedSec * 7.5 - (wave - 1) * 45);
+    const baseInterval =
+      this.gameMode === 'campaign'
+        ? Math.max(480, 1280 - this.currentStageId * 140 - this.stageWavePhase * 120)
+        : Math.max(320, 1350 - elapsedSec * 7.5 - (wave - 1) * 45);
     this.spawnTimerMs = baseInterval * (0.85 + Math.random() * 0.3);
   }
 
   private pickEnemyKind(elapsedSec: number): EnemyKind {
+    if (this.gameMode === 'campaign') {
+      const stageDef = STAGE_BY_ID[this.currentStageId];
+      const allowed = stageDef.allowedEnemies;
+      // In Wave 1 of Stage 1, bias toward Stalkers initially before bringing more Rushers in Wave 2
+      const candidates = allowed.map((kind) => ({
+        kind,
+        weight:
+          this.currentStageId === 1 && this.stageWavePhase === 1 && kind === 'rusher'
+            ? 15
+            : stageDef.spawnWeights[kind] ?? 20,
+      }));
+      const total = candidates.reduce((s, c) => s + c.weight, 0);
+      let roll = Math.random() * total;
+      for (const c of candidates) {
+        roll -= c.weight;
+        if (roll <= 0) return c.kind;
+      }
+      return allowed[0] ?? 'stalker';
+    }
+
     const candidates: EnemyArchetypeConfig[] = Object.values(ENEMY_ARCHETYPES).filter(
       (cfg) => elapsedSec >= cfg.minElapsedSeconds,
     );
@@ -1460,7 +1862,7 @@ export class GameScene extends Phaser.Scene {
     return 'stalker';
   }
 
-  private spawnEnemy(kind: EnemyKind, isElite = false): void {
+  private spawnEnemy(kind: EnemyKind, isElite = false, isStageTarget = false): void {
     const cfg = ENEMY_ARCHETYPES[kind];
     const cam = this.cameras.main;
     const view = cam.worldView;
@@ -1501,7 +1903,8 @@ export class GameScene extends Phaser.Scene {
 
     const elapsedSec = this.elapsedMs / 1000;
     const wave = this.getCurrentWave();
-    const hpScale = (1 + elapsedSec * 0.01 + (wave - 1) * 0.08) * (isElite ? 2.5 : 1);
+    const eliteMult = isElite ? (this.gameMode === 'campaign' ? 1.95 : 2.5) : 1;
+    const hpScale = (1 + elapsedSec * 0.009 + (wave - 1) * 0.065) * eliteMult;
     const speedScale = (1 + Math.min(0.42, elapsedSec * 0.0017 + (wave - 1) * 0.022)) * (isElite ? 1.12 : 1);
 
     const enemy = this.enemies.create(x, y, cfg.textureKey) as EnemyEntity;
@@ -1519,6 +1922,7 @@ export class GameScene extends Phaser.Scene {
     enemy.enemyKind = kind;
     enemy.isElite = isElite;
     enemy.isBoss = false;
+    enemy.isStageTarget = isStageTarget;
     enemy.maxHp = Math.round(cfg.baseHp * hpScale);
     enemy.hp = enemy.maxHp;
     enemy.moveSpeed = cfg.baseSpeed * speedScale;
@@ -1540,6 +1944,10 @@ export class GameScene extends Phaser.Scene {
     enemy.setScale(0.4);
     enemy.setAlpha(0.35);
 
+    if (!this.visualSettings.reducedMotion) {
+      enemy.play(`anim-enemy-${kind}`, true);
+    }
+
     this.trackBestiaryEncounter(kind);
     if (isElite) {
       this.trackBestiaryEncounter('elite');
@@ -1556,7 +1964,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private spawnWardenBoss(wave: number): void {
+  private spawnWardenBoss(wave: number, isStageTarget = false): void {
     const angle = Math.random() * Math.PI * 2;
     const spawnDist = 420;
     const minBound = ARENA.borderPadding + 80;
@@ -1570,14 +1978,15 @@ export class GameScene extends Phaser.Scene {
     boss.setCollideWorldBounds(true);
 
     const body = boss.body as Phaser.Physics.Arcade.Body;
-    const radius = 42;
+    const radius = 44;
     body.setCircle(radius, boss.width / 2 - radius, boss.height / 2 - radius);
 
     const scaleTier = Math.max(0, Math.floor((wave - 3) / 3));
     boss.enemyKind = 'brute';
     boss.isElite = false;
     boss.isBoss = true;
-    boss.maxHp = 1350 + scaleTier * 550;
+    boss.isStageTarget = isStageTarget;
+    boss.maxHp = isStageTarget ? 1250 : 1350 + scaleTier * 550;
     boss.hp = boss.maxHp;
     boss.moveSpeed = 74 + scaleTier * 6;
     boss.contactDamage = 18 + scaleTier * 2;
@@ -1598,14 +2007,18 @@ export class GameScene extends Phaser.Scene {
     boss.setScale(0.45);
     boss.setAlpha(0.35);
 
+    if (!this.visualSettings.reducedMotion) {
+      boss.play('anim-boss-warden', true);
+    }
+
     this.activeBoss = boss;
     this.trackBestiaryEncounter('warden');
     soundEngine.playBossAlert(1);
-    this.applyControlledShake(240, 0.008);
-    this.spawnRingPulse(x, y, PALETTE.redMain, 24, 150, 420);
-    this.spawnRingPulse(x, y, PALETTE.amberMain, 16, 110, 340);
+    this.applyControlledShake(260, 0.009);
+    this.spawnRingPulse(x, y, PALETTE.redMain, 26, 175, 460);
+    this.spawnRingPulse(x, y, PALETTE.amberMain, 18, 125, 360);
     this.emitAnnouncement(
-      'APEX THREAT // REACTOR WARDEN',
+      isStageTarget ? 'FINAL BOSS // REACTOR WARDEN AWAKENED' : 'APEX THREAT // REACTOR WARDEN',
       `Wave ${String(wave).padStart(2, '0')} Containment Siege Construct online`,
       'crimson',
     );
@@ -1896,19 +2309,30 @@ export class GameScene extends Phaser.Scene {
     const cy = ARENA.height / 2;
     const reactorRadius = 260;
 
-    // 1. Reactor Core Overcharge Pulse (starts after 16s)
-    if (this.elapsedMs >= 16000) {
+    const activeClockMs = this.gameMode === 'campaign' ? this.stageElapsedMs : this.elapsedMs;
+    const isContainmentOrVault =
+      this.currentEnvironment === 'containment' || this.currentEnvironment === 'vault';
+    const hazardPulseColor =
+      this.currentEnvironment === 'cooling'
+        ? PALETTE.cyanMain
+        : this.currentEnvironment === 'containment'
+          ? PALETTE.violetMain
+          : PALETTE.amberCore;
+
+    // 1. Reactor Core Overcharge Pulse
+    const coreStartMs = this.gameMode === 'campaign' && this.currentStageId === 1 ? 26000 : 14000;
+    if (activeClockMs >= coreStartMs) {
       this.reactorHazardTimerMs -= delta;
       if (this.reactorHazardState === 'idle' && this.reactorHazardTimerMs <= 0) {
         this.reactorHazardState = 'charging';
-        this.reactorHazardTimerMs = 2000;
+        this.reactorHazardTimerMs = isContainmentOrVault ? 1750 : 2000;
         this.reactorHazardDamaged = false;
         soundEngine.playHazardWarning('reactor');
       } else if (this.reactorHazardState === 'charging' && this.reactorHazardTimerMs <= 0) {
         this.reactorHazardState = 'discharging';
         this.reactorHazardTimerMs = 420;
         soundEngine.playHazardDischarge('reactor');
-        this.spawnRingPulse(cx, cy, PALETTE.amberCore, 45, reactorRadius, 360);
+        this.spawnRingPulse(cx, cy, hazardPulseColor, 45, reactorRadius, 360);
         this.spawnRingPulse(cx, cy, PALETTE.violetMain, 25, reactorRadius * 0.78, 300);
         this.applyControlledShake(140, 0.0045);
 
@@ -1922,17 +2346,19 @@ export class GameScene extends Phaser.Scene {
         }
       } else if (this.reactorHazardState === 'discharging' && this.reactorHazardTimerMs <= 0) {
         this.reactorHazardState = 'idle';
-        this.reactorHazardTimerMs = Math.max(13500, 21000 - wave * 1100);
+        this.reactorHazardTimerMs = isContainmentOrVault
+          ? Math.max(10500, 16000 - wave * 800)
+          : Math.max(13500, 21000 - wave * 1100);
       }
     }
 
-    // 2. Electrical Floor Discharge Pylons (activates 1-2 nodes on rotation after 10s)
-    if (this.elapsedMs >= 10000 && this.floorPylons.length > 0) {
+    // 2. Electrical / Cryo Floor Discharge Pylons
+    const pylonStartMs = this.gameMode === 'campaign' && this.currentStageId >= 2 ? 6000 : 10000;
+    if (activeClockMs >= pylonStartMs && this.floorPylons.length > 0) {
       this.pylonCycleTimerMs -= delta;
       if (this.pylonCycleTimerMs <= 0) {
         const idlePylons = this.floorPylons.filter((p) => p.state === 'idle');
         if (idlePylons.length > 0) {
-          // Pick closest idle pylon to player so hazard stays tactically relevant
           idlePylons.sort(
             (a, b) =>
               Phaser.Math.Distance.Between(a.x, a.y, this.player.x, this.player.y) -
@@ -1944,11 +2370,13 @@ export class GameScene extends Phaser.Scene {
             p.state = 'charging';
             p.timerMs = p.durationMs;
             p.damagedThisPulse = false;
-            p.sprite.setTint(PALETTE.amberCore);
+            p.sprite.setTint(hazardPulseColor);
           }
           soundEngine.playHazardWarning('electric');
         }
-        this.pylonCycleTimerMs = Math.max(7200, 11500 - wave * 550);
+        this.pylonCycleTimerMs = isContainmentOrVault
+          ? Math.max(5800, 9200 - wave * 420)
+          : Math.max(7200, 11500 - wave * 550);
       }
 
       for (const pylon of this.floorPylons) {
@@ -1957,9 +2385,9 @@ export class GameScene extends Phaser.Scene {
         if (pylon.state === 'charging' && pylon.timerMs <= 0) {
           pylon.state = 'discharging';
           pylon.timerMs = 450;
-          pylon.sprite.setTint(PALETTE.cyanCore);
+          pylon.sprite.setTint(hazardPulseColor);
           soundEngine.playHazardDischarge('electric');
-          this.spawnRingPulse(pylon.x, pylon.y, PALETTE.cyanCore, 16, pylon.radius, 280);
+          this.spawnRingPulse(pylon.x, pylon.y, hazardPulseColor, 16, pylon.radius, 280);
           if (!pylon.damagedThisPulse) {
             pylon.damagedThisPulse = true;
             const pDist = Phaser.Math.Distance.Between(this.player.x, this.player.y, pylon.x, pylon.y);
@@ -2149,6 +2577,16 @@ export class GameScene extends Phaser.Scene {
     const muzzleY = this.player.y + Math.sin(baseAngle) * 28;
     this.glowEmitter.setParticleTint(PALETTE.amberCore);
     this.glowEmitter.emitParticleAt(muzzleX, muzzleY, 1);
+    if (!this.visualSettings.reducedMotion) {
+      const flash = this.add
+        .sprite(muzzleX, muzzleY, 'muzzle-flash')
+        .setDepth(23)
+        .setRotation(baseAngle);
+      flash.play('anim-muzzle-flash');
+      flash.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+        flash.destroy();
+      });
+    }
     this.turretRecoilOffset = 6;
 
     soundEngine.playShoot();
@@ -2231,6 +2669,7 @@ export class GameScene extends Phaser.Scene {
     const isBoss = enemy.isBoss;
     const isHeavy = isBoss || enemy.enemyKind === 'brute' || enemy.isElite;
     const isElite = enemy.isElite;
+    const isStageTarget = enemy.isStageTarget;
 
     this.kills += 1;
     if (isElite) {
@@ -2259,9 +2698,20 @@ export class GameScene extends Phaser.Scene {
       }),
     );
 
-    // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + restrained shockwave
+    // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + multi-frame explosion
     const smokeCount = this.visualSettings.reducedMotion ? 2 : isBoss ? 18 : isElite ? 12 : isHeavy ? 8 : 4;
     const shardCount = this.visualSettings.reducedMotion ? 4 : isBoss ? 34 : isElite ? 22 : isHeavy ? 16 : 9;
+
+    if (!this.visualSettings.reducedMotion) {
+      const burst = this.add
+        .sprite(ex, ey, 'explosion-burst')
+        .setDepth(22)
+        .setScale(isBoss ? 1.85 : isElite ? 1.25 : isHeavy ? 1.05 : 0.72);
+      burst.play('anim-explosion-burst');
+      burst.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+        burst.destroy();
+      });
+    }
 
     this.smokeEmitter.setParticleTint(0x282f3a);
     this.smokeEmitter.explode(smokeCount, ex, ey);
@@ -2317,6 +2767,13 @@ export class GameScene extends Phaser.Scene {
     }
 
     enemy.destroy();
+
+    if (this.gameMode === 'campaign' && isStageTarget && this.runState === 'PLAYING') {
+      this.stageObjectiveDefeated += 1;
+      if (this.stageObjectiveDefeated >= this.stageObjectiveTargetCount) {
+        this.handleStageCleared();
+      }
+    }
   }
 
   private spawnXpOrb(x: number, y: number, xpValue: number, isLarge: boolean): void {
@@ -2770,7 +3227,40 @@ export class GameScene extends Phaser.Scene {
             phase: this.activeBoss.bossPhase,
           }
         : null;
+    let stageObjective: StageObjectiveHud | null = null;
+    if (this.gameMode === 'campaign') {
+      const stageDef = STAGE_BY_ID[this.currentStageId];
+      const totalWaveMs = stageDef.waveDurationMs * 2;
+      const baseTimeRatio = Math.min(1, this.stageElapsedMs / Math.max(1, totalWaveMs)) * 0.72;
+      const targetRatio = this.stageObjectiveSpawned
+        ? (this.stageObjectiveDefeated / Math.max(1, this.stageObjectiveTargetCount)) * 0.28
+        : 0;
+      const phaseLabel = this.stageObjectiveSpawned
+        ? stageDef.stageEndBoss === 'warden'
+          ? 'WARDEN BOSS'
+          : `TARGET ${this.stageObjectiveDefeated}/${this.stageObjectiveTargetCount}`
+        : `WAVE ${this.stageWavePhase}/2`;
+      const objectiveDetail = this.stageObjectiveSpawned
+        ? stageDef.stageEndBoss === 'warden'
+          ? 'Eliminate Reactor Warden to clear Campaign'
+          : `Destroy Stage Commander (${this.stageObjectiveDefeated}/${this.stageObjectiveTargetCount})`
+        : `Endure Wave ${this.stageWavePhase} of 2`;
+
+      stageObjective = {
+        stageId: stageDef.id,
+        stageCode: stageDef.code,
+        stageName: stageDef.name,
+        environment: stageDef.environment,
+        objectiveTitle: stageDef.objectiveTitle,
+        objectiveDetail,
+        progressRatio: Math.min(1, baseTimeRatio + targetRatio),
+        stageWaveIndex: this.stageWavePhase,
+        phaseLabel,
+      };
+    }
+
     return {
+      gameMode: this.gameMode,
       operatorId: this.operatorId,
       hp: Math.ceil(this.stats.hp),
       maxHp: this.stats.maxHp,
@@ -2793,6 +3283,7 @@ export class GameScene extends Phaser.Scene {
       hasCollectedXp: this.hasCollectedXp,
       upgrades: { ...this.acquiredUpgrades },
       boss: activeBoss,
+      stageObjective,
     };
   }
 

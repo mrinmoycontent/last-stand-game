@@ -287,6 +287,32 @@ export function HudOverlay({
           </div>
         </header>
 
+        {/* Explicit Campaign Stage Objective Strip */}
+        {hud.stageObjective && (
+          <div className="mx-auto mt-1.5 w-full max-w-md rounded border border-[#2B323F] bg-[#0D1016]/90 px-3 py-1.5 backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] font-semibold tracking-wider uppercase">
+              <span className="truncate text-[#EDE8DC]">
+                {hud.stageObjective.stageCode} · {hud.stageObjective.stageName}
+              </span>
+              <span className="shrink-0 text-[#E5AA56]">{hud.stageObjective.phaseLabel}</span>
+            </div>
+            <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px]">
+              <span className="truncate text-[#A6A094]">
+                OBJ: <span className="text-[#72B9B8]">{hud.stageObjective.objectiveDetail}</span>
+              </span>
+              <span className="shrink-0 font-mono text-[#A6A094] tabular-nums">
+                {Math.round(hud.stageObjective.progressRatio * 100)}%
+              </span>
+            </div>
+            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#1C212B]">
+              <div
+                className="h-full bg-linear-to-r from-[#4D9A9B] via-[#D98A2B] to-[#E5AA56] transition-[width] duration-200"
+                style={{ width: `${Math.round(hud.stageObjective.progressRatio * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Reactor Warden Dedicated Boss Health Bar */}
         <AnimatePresence>
           {hud.boss && (

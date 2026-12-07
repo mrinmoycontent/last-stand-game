@@ -59,10 +59,9 @@ export function FieldManualModal({ onClose, onReplayTutorial }: FieldManualModal
                 01 // Movement & Aiming
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                Drive your unit with <strong className="font-mono text-[#EDE8DC]">WASD</strong> or{' '}
-                <strong className="font-mono text-[#EDE8DC]">Arrow Keys</strong> (or the left touch
-                pad on mobile). Aim your twin-rail turret directly with the{' '}
-                <strong className="font-mono text-[#EDE8DC]">Mouse Pointer</strong>.
+                Play the <strong className="font-mono text-[#E5AA56]">4-Stage Campaign</strong>{' '}
+                (Foundry, Cooling Tunnels, Containment Core, Warden Vault) carrying your loadout across
+                sectors, or test endurance in <strong className="font-mono text-[#72B9B8]">Endless Survival</strong>.
               </p>
             </div>
 

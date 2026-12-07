@@ -7,6 +7,8 @@ import type {
   OperatorId,
   ReactorEffectId,
   RunSummary,
+  StageClearSummary,
+  StageId,
   UpgradeChoice,
   UpgradeId,
   VisualSettings,
@@ -25,11 +27,16 @@ export interface GameEventMap {
   };
   'game:paused': HudSnapshot;
   'game:resumed': void;
+  'game:stage-clear': StageClearSummary;
+  'game:campaign-victory': RunSummary;
   'game:over': RunSummary;
   'game:menu': void;
 
   // UI -> Game
   'cmd:start': void;
+  'cmd:start-campaign': { stageId: StageId; preserveBuild: boolean };
+  'cmd:start-endless': void;
+  'cmd:next-stage': void;
   'cmd:pause': void;
   'cmd:resume': void;
   'cmd:restart': void;
