@@ -23,6 +23,7 @@ import { loadVisualSettings, saveVisualSettings } from './game/storage/settings'
 import type {
   AchievementId,
   AchievementStore,
+  BestiaryId,
   ChassisSkinId,
   GameScreen,
   HudAnnouncement,
@@ -64,6 +65,7 @@ function createInitialHud(
     hasFired: false,
     hasCollectedXp: false,
     upgrades: {},
+    boss: null,
   };
 }
 
@@ -82,6 +84,7 @@ export default function App() {
   );
   const [announcement, setAnnouncement] = useState<HudAnnouncement | null>(null);
   const [achievementBanner, setAchievementBanner] = useState<AchievementId | null>(null);
+  const [bestiaryBanner, setBestiaryBanner] = useState<BestiaryId | null>(null);
   const [levelChoices, setLevelChoices] = useState<UpgradeChoice[]>([]);
   const [levelUpNumber, setLevelUpNumber] = useState<number>(2);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
@@ -113,6 +116,14 @@ export default function App() {
     }, 3600);
     return () => window.clearTimeout(timer);
   }, [achievementBanner]);
+
+  useEffect(() => {
+    if (!bestiaryBanner) return;
+    const timer = window.setTimeout(() => {
+      setBestiaryBanner(null);
+    }, 3400);
+    return () => window.clearTimeout(timer);
+  }, [bestiaryBanner]);
 
   // Mount Phaser 3 engine once and subscribe to typed EventBus before boot
   useEffect(() => {
@@ -150,6 +161,9 @@ export default function App() {
       gameEvents.on('game:achievement', (achId) => {
         setAchievementBanner(achId);
         setAchievements(loadAchievementStore());
+      }),
+      gameEvents.on('game:bestiary-discovered', (bestiaryId) => {
+        setBestiaryBanner(bestiaryId);
       }),
       gameEvents.on('game:paused', (snapshot) => {
         setHud(snapshot);
@@ -267,6 +281,11 @@ export default function App() {
     setVisualSettings(next);
     saveVisualSettings(next);
     soundEngine.setMusicEnabled(next.musicEnabled);
+    soundEngine.setVolumes({
+      sfxVolume: next.sfxVolume,
+      ambienceVolume: next.ambienceVolume,
+      musicVolume: next.musicVolume,
+    });
     gameEvents.emit('cmd:settings', next);
   }, []);
 
@@ -397,6 +416,7 @@ export default function App() {
           callsign={profile.callsign}
           announcement={announcement}
           achievementBanner={achievementBanner}
+          bestiaryBanner={bestiaryBanner}
           showTutorial={screen === 'PLAYING' && !profile.tutorialDismissed}
           touchControlsMode={visualSettings.touchControls}
           muted={muted}

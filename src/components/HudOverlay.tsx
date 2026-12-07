@@ -1,10 +1,11 @@
-import { Award, CheckCircle2, Crosshair, Pause, ShieldAlert, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { Award, CheckCircle2, Crosshair, Pause, Radar, ShieldAlert, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { ACHIEVEMENT_BY_ID } from '../game/config/achievements';
+import { BESTIARY_ENTRIES } from '../game/config/bestiary';
 import { OPERATOR_BY_ID } from '../game/config/operators';
 import { gameEvents } from '../game/events/gameEvents';
-import type { AchievementId, HudAnnouncement, HudSnapshot, TouchControlsMode } from '../game/types';
+import type { AchievementId, BestiaryId, HudAnnouncement, HudSnapshot, TouchControlsMode } from '../game/types';
 import { formatDuration } from '../game/utils/format';
 
 interface HudOverlayProps {
@@ -12,6 +13,7 @@ interface HudOverlayProps {
   callsign: string;
   announcement: HudAnnouncement | null;
   achievementBanner: AchievementId | null;
+  bestiaryBanner: BestiaryId | null;
   showTutorial: boolean;
   touchControlsMode: TouchControlsMode;
   muted: boolean;
@@ -34,6 +36,7 @@ export function HudOverlay({
   callsign,
   announcement,
   achievementBanner,
+  bestiaryBanner,
   showTutorial,
   touchControlsMode,
   muted,
@@ -284,6 +287,62 @@ export function HudOverlay({
           </div>
         </header>
 
+        {/* Reactor Warden Dedicated Boss Health Bar */}
+        <AnimatePresence>
+          {hud.boss && (
+            <motion.div
+              key="boss-hud-bar"
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className="mx-auto mt-2 w-full max-w-lg rounded border border-[#C24B45]/75 bg-[#120D10]/92 px-3.5 py-2 shadow-xl backdrop-blur-md"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      hud.boss.phase === 2 ? 'animate-pulse bg-[#C24B45]' : 'bg-[#D98A2B]'
+                    }`}
+                  />
+                  <span className="font-display text-sm font-bold tracking-[0.12em] text-[#EDE8DC] uppercase">
+                    {hud.boss.name}
+                  </span>
+                  <span className="hidden font-mono text-[10px] tracking-wider text-[#A6A094] uppercase sm:inline">
+                    // {hud.boss.title}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 font-mono text-[10px] font-semibold tabular-nums">
+                  <span
+                    className={`rounded border px-1.5 py-0.5 ${
+                      hud.boss.phase === 2
+                        ? 'border-[#C24B45]/80 bg-[#C24B45]/25 text-[#F3D4CC]'
+                        : 'border-[#D98A2B]/65 bg-[#D98A2B]/15 text-[#E5AA56]'
+                    }`}
+                  >
+                    PHASE {hud.boss.phase}
+                  </span>
+                  <span className="text-[#EDE8DC]">
+                    {hud.boss.hp}/{hud.boss.maxHp}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-xs border border-[#2B323F] bg-[#08090C] p-0.5">
+                <div
+                  className={`h-full rounded-xs transition-[width] duration-150 ${
+                    hud.boss.phase === 2
+                      ? 'bg-linear-to-r from-[#8E2E2B] via-[#C24B45] to-[#E5AA56]'
+                      : 'bg-linear-to-r from-[#B86E1D] to-[#C24B45]'
+                  }`}
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100))}%`,
+                  }}
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Wave / Milestone / Ability Announcement Toast */}
         <AnimatePresence>
           {announcement && (
@@ -299,6 +358,30 @@ export function HudOverlay({
                 {announcement.title}
               </div>
               <div className="font-mono text-[10px] text-[#EDE8DC]/85">{announcement.subtitle}</div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Bestiary Discovery Toast */}
+        <AnimatePresence>
+          {bestiaryBanner && BESTIARY_ENTRIES[bestiaryBanner] && (
+            <motion.div
+              key={`bestiary-${bestiaryBanner}`}
+              initial={{ opacity: 0, y: -8, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.96 }}
+              transition={{ duration: 0.22 }}
+              className="mt-2 inline-flex items-center gap-2.5 rounded border border-[#4D9A9B]/80 bg-[#0E1719]/95 px-4 py-1.5 shadow-xl backdrop-blur-md"
+            >
+              <Radar className="h-4 w-4 text-[#72B9B8]" />
+              <div className="text-left">
+                <div className="font-mono text-[10px] font-bold tracking-[0.16em] text-[#72B9B8] uppercase">
+                  Threat Cataloged: {BESTIARY_ENTRIES[bestiaryBanner].name}
+                </div>
+                <div className="font-mono text-[10px] text-[#EDE8DC]/80">
+                  Bestiary dossier unlocked · Check Pause or Menu
+                </div>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>

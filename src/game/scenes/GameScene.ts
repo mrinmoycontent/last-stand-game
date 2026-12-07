@@ -17,12 +17,14 @@ import {
   recordRunCompletionAchievements,
 } from '../storage/achievements';
 import { updatePersonalBest } from '../storage/bestRecord';
+import { recordBestiaryDefeat, recordBestiaryEncounter } from '../storage/bestiary';
 import { loadPlayerProfile } from '../storage/profile';
 import { loadVisualSettings } from '../storage/settings';
 import { calculateRunScore } from '../utils/format';
 import { evaluateRunRank } from '../utils/ranking';
 import type {
   AchievementId,
+  BestiaryId,
   ChassisSkinId,
   EnemyArchetypeConfig,
   EnemyKind,
@@ -39,6 +41,7 @@ import type {
 interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   enemyKind: EnemyKind;
   isElite: boolean;
+  isBoss: boolean;
   hp: number;
   maxHp: number;
   moveSpeed: number;
@@ -50,6 +53,30 @@ interface EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   knockbackVy: number;
   spawnAnimUntil: number;
   hitScaleBoost: number;
+  attackState: 'chase' | 'windup' | 'active';
+  attackTimerMs: number;
+  attackCooldownMs: number;
+  telegraphAngle: number;
+  telegraphRadius: number;
+  bossPhase: 1 | 2;
+  bossAttackType: 'volley' | 'slam';
+}
+
+interface EnemyBoltEntity extends Phaser.Physics.Arcade.Sprite {
+  damage: number;
+  bornAt: number;
+  lifeMs: number;
+}
+
+interface FloorPylonHazard {
+  x: number;
+  y: number;
+  sprite: Phaser.GameObjects.Image;
+  state: 'idle' | 'charging' | 'discharging';
+  timerMs: number;
+  durationMs: number;
+  radius: number;
+  damagedThisPulse: boolean;
 }
 
 interface ProjectileEntity extends Phaser.Physics.Arcade.Sprite {
@@ -99,8 +126,15 @@ export class GameScene extends Phaser.Scene {
   private manualAimReticle!: Phaser.GameObjects.Image;
   private enemies!: Phaser.Physics.Arcade.Group;
   private projectiles!: Phaser.Physics.Arcade.Group;
+  private enemyProjectiles!: Phaser.Physics.Arcade.Group;
   private xpOrbs!: Phaser.Physics.Arcade.Group;
   private lockedTarget: EnemyEntity | null = null;
+  private activeBoss: EnemyEntity | null = null;
+  private floorPylons: FloorPylonHazard[] = [];
+  private reactorHazardState: 'idle' | 'charging' | 'discharging' = 'idle';
+  private reactorHazardTimerMs = 15000;
+  private reactorHazardDamaged = false;
+  private pylonCycleTimerMs = 9500;
 
   // Particle emitters (Phaser 3.60+ unified emitter API)
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -137,6 +171,8 @@ export class GameScene extends Phaser.Scene {
   private level = 1;
   private kills = 0;
   private elitesDefeated = 0;
+  private bossDefeats = 0;
+  private lastBossWaveSpawned = 0;
   private lastAnnouncedWave = 1;
   private announcementSeq = 0;
   private elapsedMs = 0;
@@ -344,8 +380,41 @@ export class GameScene extends Phaser.Scene {
       runChildUpdate: false,
     });
 
+    this.enemyProjectiles = this.physics.add.group({
+      runChildUpdate: false,
+    });
+
     this.xpOrbs = this.physics.add.group({
       runChildUpdate: false,
+    });
+
+    this.createArenaFloorPylons();
+  }
+
+  private createArenaFloorPylons(): void {
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+    const offsets = [
+      { dx: -390, dy: -340 },
+      { dx: 390, dy: -340 },
+      { dx: -390, dy: 340 },
+      { dx: 390, dy: 340 },
+    ];
+    this.floorPylons = offsets.map(({ dx, dy }) => {
+      const sprite = this.add
+        .image(cx + dx, cy + dy, 'hazard-emitter')
+        .setDepth(3)
+        .setAlpha(0.92);
+      return {
+        x: cx + dx,
+        y: cy + dy,
+        sprite,
+        state: 'idle',
+        timerMs: 0,
+        durationMs: 1850,
+        radius: 96,
+        damagedThisPulse: false,
+      };
     });
   }
 
@@ -484,6 +553,22 @@ export class GameScene extends Phaser.Scene {
       undefined,
       this,
     );
+
+    this.physics.add.overlap(
+      this.player,
+      this.enemyProjectiles,
+      (_playerObj, boltObj) => {
+        const bolt = boltObj as EnemyBoltEntity;
+        if (!bolt.active) return;
+        const bx = bolt.x;
+        const by = bolt.y;
+        const dmg = bolt.damage;
+        bolt.destroy();
+        this.applyDirectDamage(dmg, bx, by);
+      },
+      undefined,
+      this,
+    );
   }
 
   private bindExternalEvents(): void {
@@ -523,6 +608,11 @@ export class GameScene extends Phaser.Scene {
       gameEvents.on('cmd:settings', (nextSettings) => {
         this.visualSettings = { ...nextSettings };
         soundEngine.setMusicEnabled(nextSettings.musicEnabled);
+        soundEngine.setVolumes({
+          sfxVolume: nextSettings.sfxVolume,
+          ambienceVolume: nextSettings.ambienceVolume,
+          musicVolume: nextSettings.musicVolume,
+        });
         this.emitHudSnapshot(true);
       }),
       gameEvents.on('cmd:callsign', (nextCallsign) => {
@@ -573,9 +663,21 @@ export class GameScene extends Phaser.Scene {
   private clearActiveEntities(): void {
     this.enemies.clear(true, true);
     this.projectiles.clear(true, true);
+    this.enemyProjectiles.clear(true, true);
     this.xpOrbs.clear(true, true);
     this.worldHudGraphics.clear();
     this.lockedTarget = null;
+    this.activeBoss = null;
+    this.reactorHazardState = 'idle';
+    this.reactorHazardTimerMs = 14000;
+    this.reactorHazardDamaged = false;
+    this.pylonCycleTimerMs = 8500;
+    for (const pylon of this.floorPylons) {
+      pylon.state = 'idle';
+      pylon.timerMs = 0;
+      pylon.damagedThisPulse = false;
+      pylon.sprite.clearTint();
+    }
     this.targetReticle.setVisible(false);
     this.manualAimReticle.setVisible(false);
     this.engineerDrone.setVisible(false);
@@ -628,6 +730,8 @@ export class GameScene extends Phaser.Scene {
     this.xpToNext = getXpRequiredForLevel(1);
     this.kills = 0;
     this.elitesDefeated = 0;
+    this.bossDefeats = 0;
+    this.lastBossWaveSpawned = 0;
     this.lastAnnouncedWave = 1;
     this.elapsedMs = 0;
     this.simTimeMs = 0;
@@ -649,6 +753,17 @@ export class GameScene extends Phaser.Scene {
     this.hasCollectedXp = false;
 
     soundEngine.setMusicEnabled(this.visualSettings.musicEnabled);
+    soundEngine.setVolumes({
+      sfxVolume: this.visualSettings.sfxVolume,
+      ambienceVolume: this.visualSettings.ambienceVolume,
+      musicVolume: this.visualSettings.musicVolume,
+    });
+    soundEngine.updateEnvironmentState({
+      wave: 1,
+      hpRatio: 1,
+      eliteActive: false,
+      bossPhase: 0,
+    });
     soundEngine.setAmbientActive(true);
 
     const cx = ARENA.width / 2;
@@ -824,7 +939,10 @@ export class GameScene extends Phaser.Scene {
 
     const elapsedSeconds = Math.floor(this.elapsedMs / 1000);
     const wave = this.getCurrentWave();
-    const score = calculateRunScore(elapsedSeconds, this.kills, this.level) + this.elitesDefeated * 150;
+    const score =
+      calculateRunScore(elapsedSeconds, this.kills, this.level) +
+      this.elitesDefeated * 150 +
+      this.bossDefeats * 1500;
     const {
       isNewBestTime,
       isNewBestKills,
@@ -904,6 +1022,8 @@ export class GameScene extends Phaser.Scene {
     this.updatePlayerRegenAndShield(delta);
     this.updateEnemySpawning(delta);
     this.updateEnemies(delta);
+    this.updateEnemyProjectiles();
+    this.updateEnvironmentalHazards(delta);
     this.updateAutoTargetingAndShooting(delta);
     this.updateProjectiles();
     this.updateXpOrbs(delta);
@@ -912,6 +1032,7 @@ export class GameScene extends Phaser.Scene {
     this.hudEmitAccumulatorMs += delta;
     if (this.hudEmitAccumulatorMs >= 80) {
       this.hudEmitAccumulatorMs = 0;
+      this.syncDynamicAudioState();
       this.emitHudSnapshot(false);
     }
   }
@@ -1258,7 +1379,10 @@ export class GameScene extends Phaser.Scene {
       const isMilestone = wave >= 2;
       soundEngine.playWaveAlert(isMilestone);
 
-      if (isMilestone) {
+      if (wave >= 3 && wave % 3 === 0 && this.lastBossWaveSpawned !== wave && (!this.activeBoss || !this.activeBoss.active)) {
+        this.lastBossWaveSpawned = wave;
+        this.spawnWardenBoss(wave);
+      } else if (isMilestone) {
         const eliteKind: EnemyKind =
           wave >= 4 ? (wave % 2 === 0 ? 'brute' : 'rusher') : wave === 3 ? 'rusher' : 'stalker';
         this.spawnEnemy(eliteKind, true);
@@ -1394,6 +1518,7 @@ export class GameScene extends Phaser.Scene {
 
     enemy.enemyKind = kind;
     enemy.isElite = isElite;
+    enemy.isBoss = false;
     enemy.maxHp = Math.round(cfg.baseHp * hpScale);
     enemy.hp = enemy.maxHp;
     enemy.moveSpeed = cfg.baseSpeed * speedScale;
@@ -1405,13 +1530,87 @@ export class GameScene extends Phaser.Scene {
     enemy.knockbackVy = 0;
     enemy.spawnAnimUntil = this.simTimeMs + 190;
     enemy.hitScaleBoost = 0;
+    enemy.attackState = 'chase';
+    enemy.attackTimerMs = 0;
+    enemy.attackCooldownMs = kind === 'rusher' ? 1400 : kind === 'brute' ? 1800 : 0;
+    enemy.telegraphAngle = 0;
+    enemy.telegraphRadius = kind === 'brute' ? 115 : 0;
+    enemy.bossPhase = 1;
+    enemy.bossAttackType = 'volley';
     enemy.setScale(0.4);
     enemy.setAlpha(0.35);
 
+    this.trackBestiaryEncounter(kind);
     if (isElite) {
+      this.trackBestiaryEncounter('elite');
       this.spawnRingPulse(x, y, PALETTE.amberMain, 18, 86, 360);
       this.spawnRingPulse(x, y, PALETTE.violetMain, 10, 58, 280);
     }
+  }
+
+  private trackBestiaryEncounter(id: BestiaryId): void {
+    const res = recordBestiaryEncounter(id);
+    if (res.newlyDiscovered) {
+      soundEngine.playDiscovery();
+      gameEvents.emit('game:bestiary-discovered', id);
+    }
+  }
+
+  private spawnWardenBoss(wave: number): void {
+    const angle = Math.random() * Math.PI * 2;
+    const spawnDist = 420;
+    const minBound = ARENA.borderPadding + 80;
+    const maxBoundX = ARENA.width - ARENA.borderPadding - 80;
+    const maxBoundY = ARENA.height - ARENA.borderPadding - 80;
+    const x = Phaser.Math.Clamp(this.player.x + Math.cos(angle) * spawnDist, minBound, maxBoundX);
+    const y = Phaser.Math.Clamp(this.player.y + Math.sin(angle) * spawnDist, minBound, maxBoundY);
+
+    const boss = this.enemies.create(x, y, 'boss-warden') as EnemyEntity;
+    boss.setDepth(16);
+    boss.setCollideWorldBounds(true);
+
+    const body = boss.body as Phaser.Physics.Arcade.Body;
+    const radius = 42;
+    body.setCircle(radius, boss.width / 2 - radius, boss.height / 2 - radius);
+
+    const scaleTier = Math.max(0, Math.floor((wave - 3) / 3));
+    boss.enemyKind = 'brute';
+    boss.isElite = false;
+    boss.isBoss = true;
+    boss.maxHp = 1350 + scaleTier * 550;
+    boss.hp = boss.maxHp;
+    boss.moveSpeed = 74 + scaleTier * 6;
+    boss.contactDamage = 18 + scaleTier * 2;
+    boss.xpValue = 180 + scaleTier * 60;
+    boss.largeOrb = true;
+    boss.hitFlashUntil = 0;
+    boss.knockbackVx = 0;
+    boss.knockbackVy = 0;
+    boss.spawnAnimUntil = this.simTimeMs + 340;
+    boss.hitScaleBoost = 0;
+    boss.attackState = 'chase';
+    boss.attackTimerMs = 0;
+    boss.attackCooldownMs = 2100;
+    boss.telegraphAngle = 0;
+    boss.telegraphRadius = 185;
+    boss.bossPhase = 1;
+    boss.bossAttackType = 'volley';
+    boss.setScale(0.45);
+    boss.setAlpha(0.35);
+
+    this.activeBoss = boss;
+    this.trackBestiaryEncounter('warden');
+    soundEngine.playBossAlert(1);
+    this.applyControlledShake(240, 0.008);
+    this.spawnRingPulse(x, y, PALETTE.redMain, 24, 150, 420);
+    this.spawnRingPulse(x, y, PALETTE.amberMain, 16, 110, 340);
+    this.emitAnnouncement(
+      'APEX THREAT // REACTOR WARDEN',
+      `Wave ${String(wave).padStart(2, '0')} Containment Siege Construct online`,
+      'crimson',
+    );
+    this.syncDynamicAudioState();
+    this.emitHudSnapshot(true);
   }
 
   private updateEnemies(delta: number): void {
@@ -1431,7 +1630,8 @@ export class GameScene extends Phaser.Scene {
       }
 
       // Smooth spawn materialization & hit recoil scale punch
-      const eliteScale = enemy.isElite ? 1.24 : 1;
+      const eliteScale = enemy.isBoss ? 1 : enemy.isElite ? 1.24 : 1;
+      const spawnDuration = enemy.isBoss ? 340 : 190;
       let baseScale = eliteScale;
       if (enemy.spawnAnimUntil > 0) {
         const remaining = enemy.spawnAnimUntil - this.simTimeMs;
@@ -1439,7 +1639,7 @@ export class GameScene extends Phaser.Scene {
           enemy.spawnAnimUntil = 0;
           enemy.setAlpha(1);
         } else {
-          const progress = 1 - remaining / 190;
+          const progress = 1 - remaining / spawnDuration;
           baseScale = eliteScale * (0.4 + 0.6 * progress);
           enemy.setAlpha(0.35 + 0.65 * progress);
         }
@@ -1452,17 +1652,141 @@ export class GameScene extends Phaser.Scene {
       }
       enemy.setScale(baseScale + enemy.hitScaleBoost);
 
-      // Direct chase vector toward player
       const dx = px - enemy.x;
       const dy = py - enemy.y;
       const dist = Math.hypot(dx, dy) || 1;
-      let vx = (dx / dist) * enemy.moveSpeed;
-      let vy = (dy / dist) * enemy.moveSpeed;
+      const aimAngle = Math.atan2(dy, dx);
+
+      enemy.attackCooldownMs = Math.max(0, enemy.attackCooldownMs - delta);
+
+      // Boss Phase 2 transition check
+      if (enemy.isBoss && enemy.bossPhase === 1 && enemy.hp <= enemy.maxHp * 0.5) {
+        enemy.bossPhase = 2;
+        enemy.moveSpeed *= 1.18;
+        enemy.attackCooldownMs = 950;
+        soundEngine.playBossAlert(2);
+        this.applyControlledShake(220, 0.008);
+        this.spawnRingPulse(enemy.x, enemy.y, PALETTE.violetMain, 26, 165, 380);
+        this.spawnRingPulse(enemy.x, enemy.y, PALETTE.redMain, 18, 120, 300);
+        this.emitAnnouncement(
+          'WARDEN OVERCLOCK // PHASE 2',
+          'Plasma barrages intensified · Escort drones launched',
+          'crimson',
+        );
+        for (let e = 0; e < 2; e += 1) {
+          this.spawnEnemy('rusher', false);
+        }
+      }
+
+      // Attack Telegraph & State Machine
+      let speedMult = 1;
+      let moveAngle = aimAngle;
+
+      if (enemy.isBoss) {
+        if (enemy.attackState === 'chase') {
+          if (enemy.attackCooldownMs <= 0 && dist < 560) {
+            enemy.attackState = 'windup';
+            enemy.telegraphAngle = aimAngle;
+            if (enemy.bossPhase === 2 && dist < 210 && enemy.bossAttackType === 'volley') {
+              enemy.bossAttackType = 'slam';
+              enemy.attackTimerMs = 1050;
+              enemy.telegraphRadius = 185;
+            } else {
+              enemy.bossAttackType = 'volley';
+              enemy.attackTimerMs = enemy.bossPhase === 2 ? 780 : 920;
+            }
+            soundEngine.playTelegraphWarning('warden');
+          }
+        } else if (enemy.attackState === 'windup') {
+          speedMult = enemy.bossAttackType === 'slam' ? 0.12 : 0.35;
+          if (enemy.bossAttackType === 'volley') {
+            // Track slowly up until last 280ms so player can dodge the locked fan
+            if (enemy.attackTimerMs > 280) {
+              enemy.telegraphAngle = Phaser.Math.Angle.RotateTo(
+                enemy.telegraphAngle,
+                aimAngle,
+                0.04,
+              );
+            }
+          }
+          enemy.attackTimerMs -= delta;
+          if (enemy.attackTimerMs <= 0) {
+            if (enemy.bossAttackType === 'slam') {
+              this.spawnRingPulse(enemy.x, enemy.y, PALETTE.redMain, 24, enemy.telegraphRadius, 320);
+              this.applyControlledShake(150, 0.006);
+              if (dist <= enemy.telegraphRadius) {
+                this.applyDirectDamage(18, enemy.x, enemy.y, 440);
+              }
+            } else {
+              this.fireBossVolley(enemy);
+            }
+            enemy.attackState = 'chase';
+            enemy.attackCooldownMs = enemy.bossPhase === 2 ? 2250 : 3200;
+          }
+        }
+      } else if (enemy.enemyKind === 'rusher') {
+        if (enemy.attackState === 'chase') {
+          if (enemy.attackCooldownMs <= 0 && dist > 110 && dist < 235) {
+            enemy.attackState = 'windup';
+            enemy.attackTimerMs = 680;
+            enemy.telegraphAngle = aimAngle;
+            soundEngine.playTelegraphWarning('rusher');
+          }
+        } else if (enemy.attackState === 'windup') {
+          speedMult = 0.16;
+          if (enemy.attackTimerMs > 240) {
+            enemy.telegraphAngle = Phaser.Math.Angle.RotateTo(
+              enemy.telegraphAngle,
+              aimAngle,
+              0.08,
+            );
+          }
+          enemy.attackTimerMs -= delta;
+          if (enemy.attackTimerMs <= 0) {
+            enemy.attackState = 'active';
+            enemy.attackTimerMs = 310;
+            this.spawnRingPulse(enemy.x, enemy.y, PALETTE.amberMain, 8, 36, 180);
+          }
+        } else if (enemy.attackState === 'active') {
+          speedMult = 2.15;
+          moveAngle = enemy.telegraphAngle;
+          enemy.attackTimerMs -= delta;
+          if (enemy.attackTimerMs <= 0) {
+            enemy.attackState = 'chase';
+            enemy.attackCooldownMs = 3400;
+          }
+        }
+      } else if (enemy.enemyKind === 'brute') {
+        if (enemy.attackState === 'chase') {
+          if (enemy.attackCooldownMs <= 0 && dist < 130) {
+            enemy.attackState = 'windup';
+            enemy.attackTimerMs = 920;
+            enemy.telegraphRadius = enemy.isElite ? 132 : 115;
+            soundEngine.playTelegraphWarning('brute');
+          }
+        } else if (enemy.attackState === 'windup') {
+          speedMult = 0.14;
+          enemy.attackTimerMs -= delta;
+          if (enemy.attackTimerMs <= 0) {
+            const blastR = enemy.telegraphRadius || 115;
+            this.spawnRingPulse(enemy.x, enemy.y, PALETTE.redMain, 18, blastR, 280);
+            this.applyControlledShake(120, 0.005);
+            if (dist <= blastR) {
+              this.applyDirectDamage(enemy.isElite ? 18 : 14, enemy.x, enemy.y, 380);
+            }
+            enemy.attackState = 'chase';
+            enemy.attackCooldownMs = 4200;
+          }
+        }
+      }
+
+      let vx = Math.cos(moveAngle) * enemy.moveSpeed * speedMult;
+      let vy = Math.sin(moveAngle) * enemy.moveSpeed * speedMult;
 
       // Soft neighbor separation so swarms fan out organically
       let sepX = 0;
       let sepY = 0;
-      const minSep = enemy.enemyKind === 'brute' ? 46 : 30;
+      const minSep = enemy.isBoss ? 72 : enemy.enemyKind === 'brute' ? 46 : 30;
       const minSepSq = minSep * minSep;
 
       for (let j = 0; j < enemyList.length; j += 1) {
@@ -1481,8 +1805,9 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      vx += sepX * 95 + enemy.knockbackVx;
-      vy += sepY * 95 + enemy.knockbackVy;
+      const knockScale = enemy.isBoss ? 0.12 : 1;
+      vx += sepX * 95 + enemy.knockbackVx * knockScale;
+      vy += sepY * 95 + enemy.knockbackVy * knockScale;
 
       // Decay knockback smoothly
       const decay = Math.exp(-10 * dt);
@@ -1492,23 +1817,193 @@ export class GameScene extends Phaser.Scene {
       enemy.setVelocity(vx, vy);
 
       // Distinctive mechanical orientation & attack anticipation
-      const aimAngle = Math.atan2(dy, dx);
-      if (enemy.enemyKind === 'rusher') {
-        enemy.rotation = aimAngle;
-        if (dist < 135 && !this.visualSettings.reducedMotion) {
-          // Attack anticipation: subtle forward stretch lunge posture
-          enemy.setScale((baseScale + enemy.hitScaleBoost) * 1.1, (baseScale + enemy.hitScaleBoost) * 0.92);
+      if (enemy.isBoss) {
+        enemy.rotation = Phaser.Math.Angle.RotateTo(
+          enemy.rotation,
+          enemy.attackState === 'windup' ? enemy.telegraphAngle : aimAngle,
+          0.05,
+        );
+      } else if (enemy.enemyKind === 'rusher') {
+        enemy.rotation = enemy.attackState !== 'chase' ? enemy.telegraphAngle : aimAngle;
+        if (enemy.attackState === 'active' && !this.visualSettings.reducedMotion) {
+          enemy.setScale(
+            (baseScale + enemy.hitScaleBoost) * 1.15,
+            (baseScale + enemy.hitScaleBoost) * 0.88,
+          );
         }
       } else if (enemy.enemyKind === 'brute') {
         enemy.rotation = Phaser.Math.Angle.RotateTo(enemy.rotation, aimAngle, 0.045);
-        if (dist < 115 && !this.visualSettings.reducedMotion) {
-          const chargePulse = 1 + Math.sin(this.simTimeMs * 0.025) * 0.04;
+        if (enemy.attackState === 'windup' && !this.visualSettings.reducedMotion) {
+          const chargePulse = 1 + Math.sin(this.simTimeMs * 0.025) * 0.05;
           enemy.setScale((baseScale + enemy.hitScaleBoost) * chargePulse);
         }
       } else {
         // Stalker mechanical pursuit stride sway
-        const sway = this.visualSettings.reducedMotion ? 0 : Math.sin(this.simTimeMs * 0.008 + i) * 0.14;
+        const sway = this.visualSettings.reducedMotion
+          ? 0
+          : Math.sin(this.simTimeMs * 0.008 + i) * 0.14;
         enemy.rotation = aimAngle + sway;
+      }
+    }
+  }
+
+  private fireBossVolley(boss: EnemyEntity): void {
+    const count = boss.bossPhase === 2 ? 9 : 7;
+    const spreadRad = boss.bossPhase === 2 ? Math.PI * 0.72 : Math.PI * 0.56;
+    const boltSpeed = boss.bossPhase === 2 ? 268 : 236;
+    const now = this.simTimeMs;
+
+    for (let i = 0; i < count; i += 1) {
+      const ratio = i / (count - 1) - 0.5;
+      const angle = boss.telegraphAngle + ratio * spreadRad;
+      const bx = boss.x + Math.cos(angle) * 44;
+      const by = boss.y + Math.sin(angle) * 44;
+
+      const bolt = this.enemyProjectiles.create(bx, by, 'boss-bolt') as EnemyBoltEntity;
+      bolt.setDepth(21);
+      bolt.setRotation(angle);
+      const body = bolt.body as Phaser.Physics.Arcade.Body;
+      body.setCircle(7, bolt.width / 2 - 7, bolt.height / 2 - 7);
+      bolt.setVelocity(Math.cos(angle) * boltSpeed, Math.sin(angle) * boltSpeed);
+      bolt.damage = boss.bossPhase === 2 ? 14 : 11;
+      bolt.bornAt = now;
+      bolt.lifeMs = 3600;
+    }
+
+    this.spawnRingPulse(boss.x, boss.y, PALETTE.amberMain, 30, 82, 220);
+  }
+
+  private updateEnemyProjectiles(): void {
+    const bolts = this.enemyProjectiles.getChildren() as EnemyBoltEntity[];
+    for (let i = bolts.length - 1; i >= 0; i -= 1) {
+      const bolt = bolts[i];
+      if (!bolt.active) continue;
+      if (
+        this.simTimeMs - bolt.bornAt >= bolt.lifeMs ||
+        bolt.x < ARENA.borderPadding ||
+        bolt.x > ARENA.width - ARENA.borderPadding ||
+        bolt.y < ARENA.borderPadding ||
+        bolt.y > ARENA.height - ARENA.borderPadding
+      ) {
+        bolt.destroy();
+      }
+    }
+  }
+
+  private updateEnvironmentalHazards(delta: number): void {
+    const wave = this.getCurrentWave();
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+    const reactorRadius = 260;
+
+    // 1. Reactor Core Overcharge Pulse (starts after 16s)
+    if (this.elapsedMs >= 16000) {
+      this.reactorHazardTimerMs -= delta;
+      if (this.reactorHazardState === 'idle' && this.reactorHazardTimerMs <= 0) {
+        this.reactorHazardState = 'charging';
+        this.reactorHazardTimerMs = 2000;
+        this.reactorHazardDamaged = false;
+        soundEngine.playHazardWarning('reactor');
+      } else if (this.reactorHazardState === 'charging' && this.reactorHazardTimerMs <= 0) {
+        this.reactorHazardState = 'discharging';
+        this.reactorHazardTimerMs = 420;
+        soundEngine.playHazardDischarge('reactor');
+        this.spawnRingPulse(cx, cy, PALETTE.amberCore, 45, reactorRadius, 360);
+        this.spawnRingPulse(cx, cy, PALETTE.violetMain, 25, reactorRadius * 0.78, 300);
+        this.applyControlledShake(140, 0.0045);
+
+        if (!this.reactorHazardDamaged) {
+          this.reactorHazardDamaged = true;
+          const pDist = Phaser.Math.Distance.Between(this.player.x, this.player.y, cx, cy);
+          if (pDist <= reactorRadius) {
+            this.applyDirectDamage(14, cx, cy, 420);
+          }
+          this.applyHazardDamageToEnemies(cx, cy, reactorRadius, 38 + wave * 7, 360);
+        }
+      } else if (this.reactorHazardState === 'discharging' && this.reactorHazardTimerMs <= 0) {
+        this.reactorHazardState = 'idle';
+        this.reactorHazardTimerMs = Math.max(13500, 21000 - wave * 1100);
+      }
+    }
+
+    // 2. Electrical Floor Discharge Pylons (activates 1-2 nodes on rotation after 10s)
+    if (this.elapsedMs >= 10000 && this.floorPylons.length > 0) {
+      this.pylonCycleTimerMs -= delta;
+      if (this.pylonCycleTimerMs <= 0) {
+        const idlePylons = this.floorPylons.filter((p) => p.state === 'idle');
+        if (idlePylons.length > 0) {
+          // Pick closest idle pylon to player so hazard stays tactically relevant
+          idlePylons.sort(
+            (a, b) =>
+              Phaser.Math.Distance.Between(a.x, a.y, this.player.x, this.player.y) -
+              Phaser.Math.Distance.Between(b.x, b.y, this.player.x, this.player.y),
+          );
+          const countToArm = wave >= 3 ? Math.min(2, idlePylons.length) : 1;
+          for (let i = 0; i < countToArm; i += 1) {
+            const p = idlePylons[i];
+            p.state = 'charging';
+            p.timerMs = p.durationMs;
+            p.damagedThisPulse = false;
+            p.sprite.setTint(PALETTE.amberCore);
+          }
+          soundEngine.playHazardWarning('electric');
+        }
+        this.pylonCycleTimerMs = Math.max(7200, 11500 - wave * 550);
+      }
+
+      for (const pylon of this.floorPylons) {
+        if (pylon.state === 'idle') continue;
+        pylon.timerMs -= delta;
+        if (pylon.state === 'charging' && pylon.timerMs <= 0) {
+          pylon.state = 'discharging';
+          pylon.timerMs = 450;
+          pylon.sprite.setTint(PALETTE.cyanCore);
+          soundEngine.playHazardDischarge('electric');
+          this.spawnRingPulse(pylon.x, pylon.y, PALETTE.cyanCore, 16, pylon.radius, 280);
+          if (!pylon.damagedThisPulse) {
+            pylon.damagedThisPulse = true;
+            const pDist = Phaser.Math.Distance.Between(this.player.x, this.player.y, pylon.x, pylon.y);
+            if (pDist <= pylon.radius) {
+              this.applyDirectDamage(12, pylon.x, pylon.y, 320);
+            }
+            this.applyHazardDamageToEnemies(pylon.x, pylon.y, pylon.radius, 34 + wave * 6, 260);
+          }
+        } else if (pylon.state === 'discharging' && pylon.timerMs <= 0) {
+          pylon.state = 'idle';
+          pylon.timerMs = 0;
+          pylon.sprite.clearTint();
+        }
+      }
+    }
+  }
+
+  private applyHazardDamageToEnemies(
+    x: number,
+    y: number,
+    radius: number,
+    damage: number,
+    knockbackSpeed: number,
+  ): void {
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    for (let i = enemyList.length - 1; i >= 0; i -= 1) {
+      const enemy = enemyList[i];
+      if (!enemy.active) continue;
+      const dist = Phaser.Math.Distance.Between(x, y, enemy.x, enemy.y);
+      if (dist > radius) continue;
+
+      enemy.hp -= damage;
+      enemy.hitFlashUntil = this.simTimeMs + 95;
+      enemy.setTintFill(PALETTE.cyanCore);
+      const pushAngle = Phaser.Math.Angle.Between(x, y, enemy.x, enemy.y);
+      enemy.knockbackVx = Math.cos(pushAngle) * knockbackSpeed;
+      enemy.knockbackVy = Math.sin(pushAngle) * knockbackSpeed;
+
+      const lethal = enemy.hp <= 0;
+      if (this.visualSettings.showDamageNumbers) {
+        this.spawnDamageText(enemy.x, enemy.y - 14, damage, lethal);
+      }
+      if (lethal) {
+        this.destroyEnemy(enemy);
       }
     }
   }
@@ -1733,47 +2228,88 @@ export class GameScene extends Phaser.Scene {
   private destroyEnemy(enemy: EnemyEntity): void {
     const ex = enemy.x;
     const ey = enemy.y;
-    const isHeavy = enemy.enemyKind === 'brute' || enemy.isElite;
+    const isBoss = enemy.isBoss;
+    const isHeavy = isBoss || enemy.enemyKind === 'brute' || enemy.isElite;
     const isElite = enemy.isElite;
 
     this.kills += 1;
     if (isElite) {
       this.elitesDefeated += 1;
     }
+    if (isBoss) {
+      this.bossDefeats += 1;
+      if (this.activeBoss === enemy) {
+        this.activeBoss = null;
+      }
+    }
+
+    if (isBoss) {
+      recordBestiaryDefeat('warden');
+    } else {
+      recordBestiaryDefeat(enemy.enemyKind);
+      if (isElite) {
+        recordBestiaryDefeat('elite');
+      }
+    }
+
     this.processAchievementResult(
       recordLiveAchievementProgress({
         killsDelta: 1,
-        elitesDelta: isElite ? 1 : 0,
+        elitesDelta: isElite || isBoss ? 1 : 0,
       }),
     );
 
     // Distinctive mechanical destruction: dark scorch smoke + metallic amber sparks + restrained shockwave
-    const smokeCount = this.visualSettings.reducedMotion ? 2 : isElite ? 12 : isHeavy ? 8 : 4;
-    const shardCount = this.visualSettings.reducedMotion ? 4 : isElite ? 22 : isHeavy ? 16 : 9;
+    const smokeCount = this.visualSettings.reducedMotion ? 2 : isBoss ? 18 : isElite ? 12 : isHeavy ? 8 : 4;
+    const shardCount = this.visualSettings.reducedMotion ? 4 : isBoss ? 34 : isElite ? 22 : isHeavy ? 16 : 9;
 
     this.smokeEmitter.setParticleTint(0x282f3a);
     this.smokeEmitter.explode(smokeCount, ex, ey);
-    this.sparkEmitter.setParticleTint(isElite ? PALETTE.violetCore : isHeavy ? PALETTE.amberCore : PALETTE.redBright);
+    this.sparkEmitter.setParticleTint(
+      isBoss ? PALETTE.amberCore : isElite ? PALETTE.violetCore : isHeavy ? PALETTE.amberCore : PALETTE.redBright,
+    );
     this.sparkEmitter.explode(shardCount, ex, ey);
     this.glowEmitter.setParticleTint(isElite ? PALETTE.amberMain : isHeavy ? PALETTE.amberMain : PALETTE.redMain);
-    this.glowEmitter.explode(isElite ? 6 : isHeavy ? 4 : 2, ex, ey);
+    this.glowEmitter.explode(isBoss ? 10 : isElite ? 6 : isHeavy ? 4 : 2, ex, ey);
 
-    if (isElite) {
+    if (isBoss) {
+      this.spawnRingPulse(ex, ey, PALETTE.redMain, 28, 195, 440);
+      this.spawnRingPulse(ex, ey, PALETTE.amberCore, 20, 145, 360);
+      this.spawnRingPulse(ex, ey, PALETTE.violetMain, 14, 105, 300);
+      this.applyControlledShake(260, 0.009);
+      this.emitAnnouncement(
+        'WARDEN NEUTRALIZED // +1500 PTS',
+        'Containment threat destroyed · High-yield reactor core dropped',
+        'amber',
+      );
+      soundEngine.playBossDefeat();
+      for (let orbIdx = 0; orbIdx < 5; orbIdx += 1) {
+        const angle = (orbIdx / 5) * Math.PI * 2;
+        this.spawnXpOrb(
+          ex + Math.cos(angle) * 28,
+          ey + Math.sin(angle) * 28,
+          Math.round(enemy.xpValue / 5),
+          true,
+        );
+      }
+      this.syncDynamicAudioState();
+    } else if (isElite) {
       this.spawnRingPulse(ex, ey, PALETTE.amberMain, 20, 118, 320);
       this.spawnRingPulse(ex, ey, PALETTE.violetMain, 14, 86, 260);
       this.applyControlledShake(140, 0.0055);
       this.emitAnnouncement('ELITE NEUTRALIZED', '+150 Tactical Bonus · Radiant Shard Dropped', 'violet');
+      this.spawnXpOrb(ex, ey, enemy.xpValue, enemy.largeOrb);
+      soundEngine.playEnemyDestroy(isHeavy);
     } else if (isHeavy) {
       this.spawnRingPulse(ex, ey, PALETTE.amberMain, 18, 90, 260);
       this.applyControlledShake(105, 0.004);
+      this.spawnXpOrb(ex, ey, enemy.xpValue, enemy.largeOrb);
+      soundEngine.playEnemyDestroy(isHeavy);
     } else {
       this.spawnRingPulse(ex, ey, PALETTE.redMain, 10, 40, 175);
+      this.spawnXpOrb(ex, ey, enemy.xpValue, enemy.largeOrb);
+      soundEngine.playEnemyDestroy(isHeavy);
     }
-
-    // Drop violet XP orb
-    this.spawnXpOrb(ex, ey, enemy.xpValue, enemy.largeOrb);
-
-    soundEngine.playEnemyDestroy(isHeavy);
 
     if (this.lockedTarget === enemy) {
       this.lockedTarget = null;
@@ -1878,6 +2414,53 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private applyDirectDamage(
+    rawDamage: number,
+    sourceX: number,
+    sourceY: number,
+    knockbackPx = 0,
+  ): void {
+    if (this.runState !== 'PLAYING') return;
+    if (this.operatorId === 'vanguard' && this.abilityActiveMs > 0) {
+      this.glowEmitter.setParticleTint(PALETTE.cyanCore);
+      this.glowEmitter.emitParticleAt(this.player.x, this.player.y, 2);
+      return;
+    }
+    if (this.simTimeMs < this.invulnerableUntilMs) return;
+
+    this.invulnerableUntilMs = this.simTimeMs + PLAYER_PHYSICS.invulnerabilityMs;
+    const op = OPERATOR_BY_ID[this.operatorId];
+    const mitigatedDamage = Math.max(1, Math.round(rawDamage * (1 - op.armorReduction)));
+    this.stats.hp = Math.max(0, this.stats.hp - mitigatedDamage);
+
+    if (knockbackPx > 0) {
+      const pushAngle = Phaser.Math.Angle.Between(sourceX, sourceY, this.player.x, this.player.y);
+      this.player.setVelocity(
+        Math.cos(pushAngle) * Math.min(340, knockbackPx),
+        Math.sin(pushAngle) * Math.min(340, knockbackPx),
+      );
+    }
+
+    soundEngine.playPlayerDamage();
+    this.applyControlledShake(160, 0.0065);
+    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.redMain, 18, 68, 220);
+
+    this.damageFlashOverlay.setAlpha(0.26);
+    this.tweens.add({
+      targets: this.damageFlashOverlay,
+      alpha: 0,
+      duration: 240,
+      ease: 'Quad.easeOut',
+    });
+
+    this.syncDynamicAudioState();
+    this.emitHudSnapshot(true);
+
+    if (this.stats.hp <= 0) {
+      this.triggerGameOver();
+    }
+  }
+
   private handlePlayerHitEnemy(enemy: EnemyEntity): void {
     if (this.runState !== 'PLAYING' || !enemy.active) return;
 
@@ -1893,34 +2476,12 @@ export class GameScene extends Phaser.Scene {
 
     if (this.simTimeMs < this.invulnerableUntilMs) return;
 
-    this.invulnerableUntilMs = this.simTimeMs + PLAYER_PHYSICS.invulnerabilityMs;
-    const op = OPERATOR_BY_ID[this.operatorId];
-    const mitigatedDamage = Math.max(1, Math.round(enemy.contactDamage * (1 - op.armorReduction)));
-    this.stats.hp = Math.max(0, this.stats.hp - mitigatedDamage);
-
     // Push offending enemy away cleanly
     const angle = Phaser.Math.Angle.Between(this.player.x, this.player.y, enemy.x, enemy.y);
     enemy.knockbackVx = Math.cos(angle) * PLAYER_PHYSICS.knockbackSpeed;
     enemy.knockbackVy = Math.sin(angle) * PLAYER_PHYSICS.knockbackSpeed;
 
-    soundEngine.playPlayerDamage();
-    this.applyControlledShake(160, 0.0065);
-    this.spawnRingPulse(this.player.x, this.player.y, PALETTE.redMain, 18, 68, 220);
-
-    // Brief crimson edge flash
-    this.damageFlashOverlay.setAlpha(0.26);
-    this.tweens.add({
-      targets: this.damageFlashOverlay,
-      alpha: 0,
-      duration: 240,
-      ease: 'Quad.easeOut',
-    });
-
-    this.emitHudSnapshot(true);
-
-    if (this.stats.hp <= 0) {
-      this.triggerGameOver();
-    }
+    this.applyDirectDamage(enemy.contactDamage, enemy.x, enemy.y);
   }
 
   private drawPlayerWorldHud(): void {
@@ -1965,12 +2526,108 @@ export class GameScene extends Phaser.Scene {
       this.worldHudGraphics.fillRect(bx, by, Math.round(barW * ratio), barH);
     }
 
+    const cx = ARENA.width / 2;
+    const cy = ARENA.height / 2;
+
+    // Environmental Hazard 1: Central Reactor Core Overcharge Warning
+    if (this.reactorHazardState === 'charging') {
+      const progress = Phaser.Math.Clamp(1 - this.reactorHazardTimerMs / 2000, 0, 1);
+      const r = 260;
+      this.worldHudGraphics.fillStyle(PALETTE.amberMain, 0.05 + progress * 0.11);
+      this.worldHudGraphics.fillCircle(cx, cy, r);
+      this.worldHudGraphics.lineStyle(2, PALETTE.amberCore, 0.72);
+      this.worldHudGraphics.strokeCircle(cx, cy, r);
+      this.worldHudGraphics.lineStyle(2.2, PALETTE.violetMain, 0.85);
+      this.worldHudGraphics.strokeCircle(cx, cy, r * progress);
+    } else if (this.reactorHazardState === 'discharging') {
+      this.worldHudGraphics.fillStyle(PALETTE.amberCore, 0.14);
+      this.worldHudGraphics.fillCircle(cx, cy, 260);
+    }
+
+    // Environmental Hazard 2: Electrical Floor Discharge Pylons
+    for (const pylon of this.floorPylons) {
+      if (pylon.state === 'charging') {
+        const progress = Phaser.Math.Clamp(1 - pylon.timerMs / pylon.durationMs, 0, 1);
+        this.worldHudGraphics.fillStyle(PALETTE.amberMain, 0.06 + progress * 0.14);
+        this.worldHudGraphics.fillCircle(pylon.x, pylon.y, pylon.radius);
+        this.worldHudGraphics.lineStyle(1.8, PALETTE.amberCore, 0.78);
+        this.worldHudGraphics.strokeCircle(pylon.x, pylon.y, pylon.radius);
+        this.worldHudGraphics.lineStyle(2, PALETTE.cyanCore, 0.85);
+        this.worldHudGraphics.strokeCircle(pylon.x, pylon.y, pylon.radius * progress);
+      } else if (pylon.state === 'discharging') {
+        this.worldHudGraphics.fillStyle(PALETTE.cyanCore, 0.18);
+        this.worldHudGraphics.fillCircle(pylon.x, pylon.y, pylon.radius);
+        this.worldHudGraphics.lineStyle(2.4, PALETTE.ivoryCore, 0.9);
+        this.worldHudGraphics.strokeCircle(pylon.x, pylon.y, pylon.radius);
+      }
+    }
+
     const enemyList = this.enemies.getChildren() as EnemyEntity[];
     for (let i = 0; i < enemyList.length; i += 1) {
       const enemy = enemyList[i];
       if (!enemy.active) continue;
 
-      const isBrute = enemy.enemyKind === 'brute';
+      const isBrute = enemy.enemyKind === 'brute' && !enemy.isBoss;
+
+      // Enemy & Boss Readable Attack Telegraphs
+      if (enemy.attackState === 'windup') {
+        if (enemy.isBoss) {
+          if (enemy.bossAttackType === 'slam') {
+            const total = 1050;
+            const progress = Phaser.Math.Clamp(1 - enemy.attackTimerMs / total, 0, 1);
+            const r = enemy.telegraphRadius || 185;
+            this.worldHudGraphics.fillStyle(PALETTE.redMain, 0.07 + progress * 0.14);
+            this.worldHudGraphics.fillCircle(enemy.x, enemy.y, r);
+            this.worldHudGraphics.lineStyle(2, PALETTE.redMain, 0.85);
+            this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, r);
+            this.worldHudGraphics.lineStyle(2.4, PALETTE.amberCore, 0.9);
+            this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, r * progress);
+          } else {
+            const count = enemy.bossPhase === 2 ? 9 : 7;
+            const spreadRad = enemy.bossPhase === 2 ? Math.PI * 0.72 : Math.PI * 0.56;
+            const total = enemy.bossPhase === 2 ? 780 : 920;
+            const progress = Phaser.Math.Clamp(1 - enemy.attackTimerMs / total, 0, 1);
+            this.worldHudGraphics.lineStyle(1.4 + progress, PALETTE.redBright, 0.35 + progress * 0.45);
+            for (let b = 0; b < count; b += 1) {
+              const ratio = b / (count - 1) - 0.5;
+              const a = enemy.telegraphAngle + ratio * spreadRad;
+              this.worldHudGraphics.lineBetween(
+                enemy.x + Math.cos(a) * 38,
+                enemy.y + Math.sin(a) * 38,
+                enemy.x + Math.cos(a) * 290,
+                enemy.y + Math.sin(a) * 290,
+              );
+            }
+          }
+        } else if (enemy.enemyKind === 'rusher') {
+          const progress = Phaser.Math.Clamp(1 - enemy.attackTimerMs / 680, 0, 1);
+          const a = enemy.telegraphAngle;
+          this.worldHudGraphics.lineStyle(1.6 + progress, PALETTE.amberCore, 0.45 + progress * 0.45);
+          this.worldHudGraphics.lineBetween(
+            enemy.x + Math.cos(a) * 18,
+            enemy.y + Math.sin(a) * 18,
+            enemy.x + Math.cos(a) * 210,
+            enemy.y + Math.sin(a) * 210,
+          );
+          this.worldHudGraphics.lineStyle(1.4, PALETTE.redBright, 0.8);
+          this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, 17 + (1 - progress) * 10);
+        } else if (isBrute) {
+          const progress = Phaser.Math.Clamp(1 - enemy.attackTimerMs / 920, 0, 1);
+          const r = enemy.telegraphRadius || 115;
+          this.worldHudGraphics.fillStyle(PALETTE.redMain, 0.06 + progress * 0.15);
+          this.worldHudGraphics.fillCircle(enemy.x, enemy.y, r);
+          this.worldHudGraphics.lineStyle(1.8, PALETTE.redMain, 0.8);
+          this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, r);
+          this.worldHudGraphics.lineStyle(2, PALETTE.amberCore, 0.88);
+          this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, r * progress);
+        }
+      }
+
+      // Boss orbital containment aura ring
+      if (enemy.isBoss) {
+        this.worldHudGraphics.lineStyle(2.2, enemy.bossPhase === 2 ? PALETTE.redBright : PALETTE.amberMain, 0.72);
+        this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, 50);
+      }
 
       // Elite enemy distinct reactive amber-violet ring indicator
       if (enemy.isElite) {
@@ -1983,10 +2640,12 @@ export class GameScene extends Phaser.Scene {
 
       // Accessibility: high-contrast silhouette ring & attack anticipation ring
       if (this.visualSettings.highContrastUnits) {
-        const ringRadius = (isBrute ? 27 : enemy.enemyKind === 'rusher' ? 17 : 19) * (enemy.isElite ? 1.2 : 1);
+        const ringRadius = enemy.isBoss
+          ? 52
+          : (isBrute ? 27 : enemy.enemyKind === 'rusher' ? 17 : 19) * (enemy.isElite ? 1.2 : 1);
         this.worldHudGraphics.lineStyle(1.5, PALETTE.ivoryCore, 0.55);
         this.worldHudGraphics.strokeCircle(enemy.x, enemy.y, ringRadius);
-      } else if (!this.visualSettings.reducedMotion) {
+      } else if (!this.visualSettings.reducedMotion && !enemy.isBoss) {
         const dx = px - enemy.x;
         const dy = py - enemy.y;
         const dSq = dx * dx + dy * dy;
@@ -1998,8 +2657,8 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      // Clean world-space mini health bars above damaged enemies
-      if (this.visualSettings.showEnemyHealthBars && enemy.hp < enemy.maxHp && enemy.hp > 0) {
+      // Clean world-space mini health bars above damaged enemies (boss uses dedicated HUD bar too)
+      if (this.visualSettings.showEnemyHealthBars && !enemy.isBoss && enemy.hp < enemy.maxHp && enemy.hp > 0) {
         const barW = enemy.isElite ? 44 : isBrute ? 40 : 24;
         const barH = enemy.isElite || isBrute ? 3.5 : 2.5;
         const offsetY = (isBrute ? 31 : 22) * (enemy.isElite ? 1.22 : 1);
@@ -2071,12 +2730,46 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  private syncDynamicAudioState(): void {
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    let eliteActive = false;
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const enemy = enemyList[i];
+      if (enemy.active && enemy.isElite) {
+        eliteActive = true;
+        break;
+      }
+    }
+    const bossPhase: 0 | 1 | 2 =
+      this.activeBoss && this.activeBoss.active ? this.activeBoss.bossPhase : 0;
+
+    soundEngine.updateEnvironmentState({
+      wave: this.getCurrentWave(),
+      hpRatio: this.stats.maxHp > 0 ? this.stats.hp / this.stats.maxHp : 1,
+      eliteActive,
+      bossPhase,
+    });
+  }
+
   private buildHudSnapshot(): HudSnapshot {
     const op = OPERATOR_BY_ID[this.operatorId];
     const fireCooldownRatio =
       this.stats.fireRateMs > 0
         ? Math.max(0, Math.min(1, this.fireCooldownMs / this.stats.fireRateMs))
         : 0;
+    const activeBoss =
+      this.activeBoss && this.activeBoss.active
+        ? {
+            name: 'Reactor Warden',
+            title:
+              this.activeBoss.bossPhase === 2
+                ? 'Containment Construct // OVERCLOCKED'
+                : 'Containment Siege Construct',
+            hp: Math.max(0, Math.ceil(this.activeBoss.hp)),
+            maxHp: this.activeBoss.maxHp,
+            phase: this.activeBoss.bossPhase,
+          }
+        : null;
     return {
       operatorId: this.operatorId,
       hp: Math.ceil(this.stats.hp),
@@ -2099,6 +2792,7 @@ export class GameScene extends Phaser.Scene {
       hasFired: this.hasFired,
       hasCollectedXp: this.hasCollectedXp,
       upgrades: { ...this.acquiredUpgrades },
+      boss: activeBoss,
     };
   }
 

@@ -5,6 +5,9 @@ const VISUAL_SETTINGS_STORAGE_KEY = 'last_stand_visual_settings_v1';
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   combatMode: 'manual',
   musicEnabled: true,
+  sfxVolume: 0.85,
+  ambienceVolume: 0.7,
+  musicVolume: 0.75,
   screenShake: 'standard',
   showDamageNumbers: true,
   showTargetReticle: true,
@@ -13,6 +16,11 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   reducedMotion: false,
   touchControls: 'auto',
 };
+
+function sanitizeVolume(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) return fallback;
+  return Math.max(0, Math.min(1, value));
+}
 
 function isValidShakeMode(value: unknown): value is ScreenShakeMode {
   return value === 'off' || value === 'subtle' || value === 'standard';
@@ -40,6 +48,9 @@ export function loadVisualSettings(): VisualSettings {
         typeof parsed.musicEnabled === 'boolean'
           ? parsed.musicEnabled
           : DEFAULT_VISUAL_SETTINGS.musicEnabled,
+      sfxVolume: sanitizeVolume(parsed.sfxVolume, DEFAULT_VISUAL_SETTINGS.sfxVolume),
+      ambienceVolume: sanitizeVolume(parsed.ambienceVolume, DEFAULT_VISUAL_SETTINGS.ambienceVolume),
+      musicVolume: sanitizeVolume(parsed.musicVolume, DEFAULT_VISUAL_SETTINGS.musicVolume),
       screenShake: isValidShakeMode(parsed.screenShake)
         ? parsed.screenShake
         : DEFAULT_VISUAL_SETTINGS.screenShake,

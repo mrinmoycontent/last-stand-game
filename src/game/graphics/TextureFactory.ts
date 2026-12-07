@@ -1079,4 +1079,156 @@ export function generateGameTextures(scene: Phaser.Scene): void {
     ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
     ctx.fill();
   });
+
+  // 18. BOSS: Reactor Warden — Autonomous Containment Siege Construct (120x120, facing right)
+  createCanvasTexture(scene, 'boss-warden', 120, 120, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+
+    // Ground aura shadow
+    const shadow = ctx.createRadialGradient(cx, cy, 18, cx, cy, 56);
+    shadow.addColorStop(0, 'rgba(194, 75, 69, 0.25)');
+    shadow.addColorStop(0.65, 'rgba(0, 0, 0, 0.35)');
+    shadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = shadow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Dual heavy track / stabilizer pods
+    ctx.fillStyle = '#11151B';
+    ctx.strokeStyle = '#4A5260';
+    ctx.lineWidth = 1.6;
+    drawChamferedRect(ctx, cx - 34, cy - 46, 56, 16, 4);
+    ctx.fill();
+    ctx.stroke();
+    drawChamferedRect(ctx, cx - 34, cy + 30, 56, 16, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Articulated shoulder emitter pylons (top & bottom)
+    ctx.fillStyle = '#202631';
+    ctx.strokeStyle = '#C24B45';
+    ctx.lineWidth = 1.5;
+    drawChamferedRect(ctx, cx - 6, cy - 42, 34, 11, 3);
+    ctx.fill();
+    ctx.stroke();
+    drawChamferedRect(ctx, cx - 6, cy + 31, 34, 11, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Emitter coils
+    ctx.fillStyle = '#D98A2B';
+    ctx.fillRect(cx + 12, cy - 38.5, 13, 4);
+    ctx.fillRect(cx + 12, cy + 34.5, 13, 4);
+
+    // Main octagonal siege chassis
+    const bodyGrad = ctx.createLinearGradient(cx - 38, cy - 38, cx + 38, cy + 38);
+    bodyGrad.addColorStop(0, '#313948');
+    bodyGrad.addColorStop(0.55, '#1D222C');
+    bodyGrad.addColorStop(1, '#12161D');
+    ctx.fillStyle = bodyGrad;
+    ctx.strokeStyle = '#C24B45';
+    ctx.lineWidth = 2.2;
+    drawPolygon(ctx, cx - 2, cy, 38, 8, Math.PI / 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner bolted armor shield ring
+    ctx.fillStyle = '#161A22';
+    ctx.strokeStyle = '#6B7687';
+    ctx.lineWidth = 1.4;
+    drawPolygon(ctx, cx - 2, cy, 24, 8, 0);
+    ctx.fill();
+    ctx.stroke();
+
+    // Heavy forward mandible rams
+    ctx.fillStyle = '#252C38';
+    ctx.strokeStyle = '#EDE8DC';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(cx + 22, cy - 22);
+    ctx.lineTo(cx + 46, cy - 11);
+    ctx.lineTo(cx + 42, cy - 4);
+    ctx.lineTo(cx + 22, cy - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 22, cy + 22);
+    ctx.lineTo(cx + 46, cy + 11);
+    ctx.lineTo(cx + 42, cy + 4);
+    ctx.lineTo(cx + 22, cy + 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Exposed Reactor Core furnace
+    const coreGlow = ctx.createRadialGradient(cx - 2, cy, 2, cx - 2, cy, 16);
+    coreGlow.addColorStop(0, '#F4EFE4');
+    coreGlow.addColorStop(0.4, '#D98A2B');
+    coreGlow.addColorStop(0.85, '#C24B45');
+    coreGlow.addColorStop(1, 'rgba(194, 75, 69, 0)');
+    ctx.fillStyle = coreGlow;
+    ctx.beginPath();
+    ctx.arc(cx - 2, cy, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Central containment lattice
+    ctx.strokeStyle = '#14171D';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, cy);
+    ctx.lineTo(cx + 10, cy);
+    ctx.moveTo(cx - 2, cy - 12);
+    ctx.lineTo(cx - 2, cy + 12);
+    ctx.stroke();
+
+    // Rivets
+    drawRivet(ctx, cx - 20, cy - 20, 1.8);
+    drawRivet(ctx, cx + 14, cy - 20, 1.8);
+    drawRivet(ctx, cx - 20, cy + 20, 1.8);
+    drawRivet(ctx, cx + 14, cy + 20, 1.8);
+  });
+
+  // 19. BOSS PROJECTILE: Warden Plasma Bolt (26x26)
+  createCanvasTexture(scene, 'boss-bolt', 26, 26, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+    const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, 12);
+    glow.addColorStop(0, '#F4EFE4');
+    glow.addColorStop(0.38, '#E5AA56');
+    glow.addColorStop(0.72, 'rgba(194, 75, 69, 0.85)');
+    glow.addColorStop(1, 'rgba(194, 75, 69, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = '#F4EFE4';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 20. HAZARD PLATE: Electrical Floor Pylon (72x72)
+  createCanvasTexture(scene, 'hazard-emitter', 72, 72, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+    ctx.fillStyle = '#141820';
+    ctx.strokeStyle = '#384152';
+    ctx.lineWidth = 1.5;
+    drawPolygon(ctx, cx, cy, 24, 6, Math.PI / 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1E2531';
+    ctx.strokeStyle = '#D98A2B';
+    ctx.lineWidth = 1.2;
+    drawPolygon(ctx, cx, cy, 12, 6, 0);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#D98A2B';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
 }

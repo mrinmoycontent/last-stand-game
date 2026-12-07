@@ -1,5 +1,6 @@
 import type {
   AchievementId,
+  BestiaryId,
   ChassisSkinId,
   HudAnnouncement,
   HudSnapshot,
@@ -17,6 +18,7 @@ export interface GameEventMap {
   'game:hud': HudSnapshot;
   'game:announcement': HudAnnouncement;
   'game:achievement': AchievementId;
+  'game:bestiary-discovered': BestiaryId;
   'game:level-up': {
     level: number;
     choices: UpgradeChoice[];

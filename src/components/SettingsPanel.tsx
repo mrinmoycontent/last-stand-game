@@ -139,9 +139,9 @@ export function SettingsPanel({
               <Volume2 className="h-4 w-4 text-[#72B9B8]" />
             )}
             <div>
-              <div className="text-xs font-medium text-[#EDE8DC]">Sound Effects (SFX)</div>
+              <div className="text-xs font-medium text-[#EDE8DC]">Master Audio</div>
               <div className="font-mono text-[10px] text-[#A6A094] tabular-nums">
-                Gain {muted ? 'Muted' : `${Math.round(volume * 100)}%`}
+                {muted ? 'All channels muted' : 'Independent channels active'}
               </div>
             </div>
           </div>
@@ -159,23 +159,76 @@ export function SettingsPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-3 px-1">
-          <span className="font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
-            Gain
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={5}
-            value={Math.round(volume * 100)}
-            onChange={(e) => onVolumeChange(Number(e.target.value) / 100)}
-            aria-label="Master audio volume"
-            className="h-1.5 flex-1 cursor-pointer appearance-none rounded bg-[#232A35] accent-[#D98A2B]"
-          />
-          <span className="w-9 text-right font-mono text-[11px] text-[#EDE8DC] tabular-nums">
-            {Math.round(volume * 100)}%
-          </span>
+        {/* Independent SFX, Ambience & Music Volume Sliders */}
+        <div className="space-y-2 rounded border border-[#2B323F]/60 bg-[#0D1015]/80 px-3 py-2.5">
+          <div className="flex items-center gap-3">
+            <span className="w-16 font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
+              SFX
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(visualSettings.sfxVolume * 100)}
+              onChange={(e) => {
+                const val = Number(e.target.value) / 100;
+                onVolumeChange(val);
+                onUpdateVisualSettings({ ...visualSettings, sfxVolume: val });
+              }}
+              aria-label="SFX volume"
+              className="h-1.5 flex-1 cursor-pointer appearance-none rounded bg-[#232A35] accent-[#D98A2B]"
+            />
+            <span className="w-9 text-right font-mono text-[11px] text-[#EDE8DC] tabular-nums">
+              {Math.round(visualSettings.sfxVolume * 100)}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="w-16 font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
+              Ambience
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(visualSettings.ambienceVolume * 100)}
+              onChange={(e) => {
+                const val = Number(e.target.value) / 100;
+                soundEngine.playUiClick();
+                onUpdateVisualSettings({ ...visualSettings, ambienceVolume: val });
+              }}
+              aria-label="Ambience volume"
+              className="h-1.5 flex-1 cursor-pointer appearance-none rounded bg-[#232A35] accent-[#4D9A9B]"
+            />
+            <span className="w-9 text-right font-mono text-[11px] text-[#EDE8DC] tabular-nums">
+              {Math.round(visualSettings.ambienceVolume * 100)}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="w-16 font-mono text-[10px] tracking-wider text-[#A6A094] uppercase">
+              Music
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(visualSettings.musicVolume * 100)}
+              onChange={(e) => {
+                const val = Number(e.target.value) / 100;
+                soundEngine.playUiClick();
+                onUpdateVisualSettings({ ...visualSettings, musicVolume: val });
+              }}
+              aria-label="Music volume"
+              className="h-1.5 flex-1 cursor-pointer appearance-none rounded bg-[#232A35] accent-[#8B64C7]"
+            />
+            <span className="w-9 text-right font-mono text-[11px] text-[#EDE8DC] tabular-nums">
+              {Math.round(visualSettings.musicVolume * 100)}%
+            </span>
+          </div>
         </div>
 
         <button

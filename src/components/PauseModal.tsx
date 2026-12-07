@@ -1,10 +1,11 @@
-import { BookOpen, Home, Play, RotateCcw, SlidersHorizontal, Wrench } from 'lucide-react';
+import { BookOpen, Home, Play, Radar, RotateCcw, SlidersHorizontal, Wrench } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
 import { UPGRADE_BY_ID } from '../game/config/upgrades';
 import type { HudSnapshot, UpgradeId, VisualSettings } from '../game/types';
 import { formatDuration } from '../game/utils/format';
+import { BestiaryModal } from './BestiaryModal';
 import { FieldManualModal } from './FieldManualModal';
 import { SettingsPanel } from './SettingsPanel';
 import { UPGRADE_ACCENT_STYLES, UpgradeIcon } from './UpgradeIcon';
@@ -44,6 +45,7 @@ export function PauseModal({
 }: PauseModalProps) {
   const [tab, setTab] = useState<'status' | 'settings'>('status');
   const [showManual, setShowManual] = useState(false);
+  const [showBestiary, setShowBestiary] = useState(false);
 
   const activeUpgrades = (Object.entries(hud.upgrades) as Array<[UpgradeId, number]>).filter(
     ([, rank]) => rank > 0,
@@ -95,6 +97,18 @@ export function PauseModal({
               }`}
             >
               <Wrench className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                setShowBestiary(true);
+              }}
+              title="Threat Intelligence Bestiary"
+              aria-label="Bestiary"
+              className="flex h-8 w-8 items-center justify-center rounded-xs text-[#A6A094] transition-colors hover:text-[#C24B45]"
+            >
+              <Radar className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -253,8 +267,19 @@ export function PauseModal({
       </motion.div>
 
       <AnimatePresence>
+        {showBestiary && (
+          <BestiaryModal
+            key="pause-bestiary"
+            onClose={() => {
+              soundEngine.playUiClick();
+              setShowBestiary(false);
+            }}
+          />
+        )}
+
         {showManual && (
           <FieldManualModal
+            key="pause-manual"
             onClose={() => {
               soundEngine.playUiClick();
               setShowManual(false);

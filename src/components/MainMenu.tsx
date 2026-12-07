@@ -4,6 +4,7 @@ import {
   Edit3,
   Info,
   Play,
+  Radar,
   Shield,
   SlidersHorizontal,
   UserCheck,
@@ -15,8 +16,10 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { soundEngine } from '../game/audio/SoundEngine';
 import { ACHIEVEMENTS } from '../game/config/achievements';
+import { BESTIARY_ORDER } from '../game/config/bestiary';
 import { getChassisSkinById, getReactorEffectById } from '../game/config/cosmetics';
 import { OPERATOR_BY_ID } from '../game/config/operators';
+import { loadBestiary } from '../game/storage/bestiary';
 import { sanitizeCallsign } from '../game/storage/profile';
 import type {
   AchievementStore,
@@ -29,6 +32,7 @@ import type {
 } from '../game/types';
 import { formatDuration } from '../game/utils/format';
 import { AchievementsModal } from './AchievementsModal';
+import { BestiaryModal } from './BestiaryModal';
 import { CreditsModal, GAME_VERSION } from './CreditsModal';
 import { FieldManualModal } from './FieldManualModal';
 import { OperatorPreviewSvg } from './OperatorPreviewSvg';
@@ -54,7 +58,15 @@ interface MainMenuProps {
   onUpdateVisualSettings: (next: VisualSettings) => void;
 }
 
-type ActiveSubModal = 'none' | 'operators' | 'achievements' | 'settings' | 'howto' | 'callsign' | 'credits';
+type ActiveSubModal =
+  | 'none'
+  | 'operators'
+  | 'bestiary'
+  | 'achievements'
+  | 'settings'
+  | 'howto'
+  | 'callsign'
+  | 'credits';
 
 export function MainMenu({
   best,
@@ -84,6 +96,10 @@ export function MainMenu({
   const activeChassis = getChassisSkinById(profile.chassisSkin);
   const activeReactor = getReactorEffectById(profile.reactorEffect);
   const unlockedMedals = ACHIEVEMENTS.filter((a) => Boolean(achievements.unlocked[a.id])).length;
+  const bestiaryStore = loadBestiary();
+  const discoveredBestiary = BESTIARY_ORDER.filter(
+    (id) => Boolean(bestiaryStore.entries[id]?.discovered),
+  ).length;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setReactorReady(true), 220);
@@ -288,20 +304,29 @@ export function MainMenu({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => openModal('bestiary')}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded border border-[#2B323F] bg-[#14171D]/92 px-2.5 font-mono text-[11px] font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#C24B45]/65 hover:bg-[#1A1F28]"
+              >
+                <Radar className="h-3.5 w-3.5 text-[#C24B45]" />
+                <span>Bestiary ({discoveredBestiary}/{BESTIARY_ORDER.length})</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => openModal('howto')}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28]"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded border border-[#2B323F] bg-[#14171D]/92 px-2.5 font-mono text-[11px] font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#4D9A9B]/65 hover:bg-[#1A1F28]"
               >
                 <BookOpen className="h-3.5 w-3.5 text-[#72B9B8]" />
-                <span>How to Play</span>
+                <span>Guide</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => openModal('settings')}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded border border-[#2B323F] bg-[#14171D]/92 px-4 font-mono text-xs font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#D98A2B]/65 hover:bg-[#1A1F28]"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded border border-[#2B323F] bg-[#14171D]/92 px-2.5 font-mono text-[11px] font-semibold tracking-wider text-[#EDE8DC] uppercase transition-colors hover:border-[#D98A2B]/65 hover:bg-[#1A1F28]"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#E5AA56]" />
                 <span>Settings</span>
@@ -497,6 +522,10 @@ export function MainMenu({
             }}
             onClose={() => openModal('none')}
           />
+        )}
+
+        {subModal === 'bestiary' && (
+          <BestiaryModal key="bestiary-modal" onClose={() => openModal('none')} />
         )}
 
         {subModal === 'achievements' && (

@@ -2,6 +2,10 @@ export type GameScreen = 'MENU' | 'PLAYING' | 'LEVEL_UP' | 'PAUSED' | 'GAME_OVER
 
 export type EnemyKind = 'stalker' | 'rusher' | 'brute';
 
+export type BestiaryId = 'stalker' | 'rusher' | 'brute' | 'elite' | 'warden';
+
+export type ThreatLevel = 'LOW' | 'MODERATE' | 'HIGH' | 'EXTREME' | 'APEX';
+
 export type CombatMode = 'manual' | 'auto';
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
@@ -101,6 +105,14 @@ export interface HudAnnouncement {
   tone: 'amber' | 'teal' | 'violet' | 'crimson';
 }
 
+export interface BossHudState {
+  name: string;
+  title: string;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2;
+}
+
 export interface HudSnapshot {
   operatorId: OperatorId;
   hp: number;
@@ -123,6 +135,7 @@ export interface HudSnapshot {
   hasFired: boolean;
   hasCollectedXp: boolean;
   upgrades: Partial<Record<UpgradeId, number>>;
+  boss: BossHudState | null;
 }
 
 export interface RunRankBreakdown {
@@ -211,6 +224,9 @@ export type ScreenShakeMode = 'off' | 'subtle' | 'standard';
 export interface VisualSettings {
   combatMode: CombatMode;
   musicEnabled: boolean;
+  sfxVolume: number;
+  ambienceVolume: number;
+  musicVolume: number;
   screenShake: ScreenShakeMode;
   showDamageNumbers: boolean;
   showTargetReticle: boolean;
@@ -218,6 +234,35 @@ export interface VisualSettings {
   highContrastUnits: boolean;
   reducedMotion: boolean;
   touchControls: TouchControlsMode;
+}
+
+export interface BestiaryEntryDefinition {
+  id: BestiaryId;
+  code: string;
+  name: string;
+  classification: string;
+  threatLevel: ThreatLevel;
+  accentHex: string;
+  silhouetteHint: string;
+  behaviour: string;
+  attackPatterns: string[];
+  tacticalTips: string[];
+  baseStats: {
+    armor: string;
+    speed: string;
+    payload: string;
+  };
+}
+
+export interface BestiaryRecord {
+  discovered: boolean;
+  firstEncounteredAt?: string;
+  encounters: number;
+  defeats: number;
+}
+
+export interface BestiaryStore {
+  entries: Record<BestiaryId, BestiaryRecord>;
 }
 
 export interface EnemyArchetypeConfig {

@@ -92,12 +92,13 @@ export function FieldManualModal({ onClose, onReplayTutorial }: FieldManualModal
 
             <div className="rounded border border-[#2B323F] bg-[#101319] p-3.5">
               <div className="font-mono text-[11px] font-semibold tracking-wider text-[#C24B45] uppercase">
-                04 // Hull, Waves & Special Abilities
+                04 // Abilities, Warden & Hazards
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[#A6A094]">
-                Activate your operator skill with <strong className="font-mono text-[#EDE8DC]">Shift / E / Right-Click</strong>{' '}
-                or the HUD ability button (Energy Shield, Kinetic Dash, or Attack Drone). Waves
-                advance every 30s with periodic <strong className="font-mono text-[#E5AA56]">Elite</strong> units.
+                Activate operator skills with <strong className="font-mono text-[#EDE8DC]">Shift / E / Right-Click</strong>.
+                Watch for <strong className="font-mono text-[#E5AA56]">telegraphed laser locks</strong>,
+                <strong className="font-mono text-[#72B9B8]"> reactor & pylon discharges</strong> (which damage hostiles too),
+                and the <strong className="font-mono text-[#C24B45]">Reactor Warden</strong> boss on Wave 3 milestones.
               </p>
             </div>
           </div>
@@ -105,7 +106,7 @@ export function FieldManualModal({ onClose, onReplayTutorial }: FieldManualModal
           {/* Hostile Machine Classification */}
           <div className="rounded border border-[#2B323F] bg-[#101319] p-4">
             <div className="mb-3 font-mono text-[10px] font-semibold tracking-[0.18em] text-[#D98A2B] uppercase">
-              Hostile Machines & Attack Behaviour
+              Hostile Machines & Threat Intelligence Bestiary
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="flex items-start gap-3 rounded border border-[#2B323F]/80 bg-[#0B0D11] p-3">
