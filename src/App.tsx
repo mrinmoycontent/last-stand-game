@@ -15,6 +15,11 @@ import { getXpRequiredForLevel } from './game/config/constants';
 import { OPERATOR_BY_ID } from './game/config/operators';
 import { createLastStandGame } from './game/createGame';
 import { gameEvents } from './game/events/gameEvents';
+import {
+  ensureDesktopWindowFocus,
+  getDesktopFullscreenState,
+  toggleDesktopFullscreen,
+} from './game/platform/desktopWindow';
 import { loadAchievementStore } from './game/storage/achievements';
 import { loadPersonalBest } from './game/storage/bestRecord';
 import { loadCampaignProgress, resetCampaignProgress } from './game/storage/campaign';
@@ -111,11 +116,22 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
 
   useEffect(() => {
+    let active = true;
+    void getDesktopFullscreenState().then((initial) => {
+      if (active) setIsFullscreen(initial);
+    });
+    void ensureDesktopWindowFocus();
+
     const onFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      void getDesktopFullscreenState().then((next) => {
+        if (active) setIsFullscreen(next);
+      });
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      active = false;
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -342,11 +358,11 @@ export default function App() {
 
   const handleToggleFullscreen = useCallback(() => {
     soundEngine.playUiClick();
-    if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      void document.exitFullscreen?.().catch(() => {});
-    }
+    void toggleDesktopFullscreen()
+      .then((nextState) => {
+        setIsFullscreen(nextState);
+      })
+      .catch(() => {});
   }, []);
 
   const handleUpdateVisualSettings = useCallback((next: VisualSettings) => {
@@ -411,6 +427,12 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
 
+      if (event.key === 'F11') {
+        event.preventDefault();
+        handleToggleFullscreen();
+        return;
+      }
+
       if (screen === 'PLAYING' && (event.key === 'Escape' || event.key === 'p' || event.key === 'P')) {
         event.preventDefault();
         handlePause();
@@ -459,6 +481,7 @@ export default function App() {
     handleSelectUpgrade,
     handleActivateAbility,
     handleRestart,
+    handleToggleFullscreen,
   ]);
 
   const showActiveHud = screen === 'PLAYING' || screen === 'LEVEL_UP' || screen === 'PAUSED';
