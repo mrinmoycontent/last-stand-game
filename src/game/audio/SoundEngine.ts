@@ -33,6 +33,7 @@ class SoundEngine {
   private lastLowHpPingMs = 0;
 
   // Dynamic environmental state
+  private visibilitySuspended = false;
   private envState: AudioEnvironmentState = {
     wave: 1,
     hpRatio: 1,
@@ -92,6 +93,7 @@ class SoundEngine {
   }
 
   private ensureContext(ignoreMute = false): AudioContext | null {
+    if (this.visibilitySuspended) return null;
     if (!ignoreMute && this.muted) return null;
     if (typeof window === 'undefined') return null;
 
@@ -120,6 +122,28 @@ class SoundEngine {
       localStorage.setItem(AUDIO_MUTE_STORAGE_KEY, String(nextMuted));
     } catch {
       // Ignore storage errors
+    }
+    if (!nextMuted && !this.visibilitySuspended && this.ctx?.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    this.syncAmbientLayers();
+  }
+
+  /** Suspends/resumes audio on tab visibility or focus changes without altering user mute preference. */
+  setVisibilitySuspended(suspended: boolean): void {
+    if (this.visibilitySuspended === suspended) return;
+    this.visibilitySuspended = suspended;
+
+    if (suspended) {
+      this.syncAmbientLayers();
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+      return;
+    }
+
+    if (this.ctx && this.ctx.state === 'suspended' && !this.muted) {
+      void this.ctx.resume().catch(() => {});
     }
     this.syncAmbientLayers();
   }
@@ -250,7 +274,15 @@ class SoundEngine {
   }
 
   private tickEnvironmentalEvents(): void {
-    if (!this.droneActive || this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    if (
+      !this.droneActive ||
+      this.muted ||
+      this.visibilitySuspended ||
+      !this.ctx ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
     const nowMs = Date.now();
 
     // Subtle electrical relay snap / machinery pulse when ambience is audible
@@ -373,7 +405,7 @@ class SoundEngine {
   }
 
   private syncAmbientLayers(): void {
-    const canRun = this.droneActive && !this.muted;
+    const canRun = this.droneActive && !this.muted && !this.visibilitySuspended;
     const playMusic = canRun && this.musicEnabled && this.musicVolume > 0.005;
     const playAmbience = canRun && this.ambienceVolume > 0.005;
 

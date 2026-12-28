@@ -53,6 +53,29 @@ import type {
   VisualSettings,
 } from './game/types';
 
+const IS_CRAZYGAMES_BUILD = import.meta.env.VITE_CRAZYGAMES === 'true';
+
+const SCROLL_BLOCKED_PLAY_KEYS = new Set([
+  'Space',
+  ' ',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+]);
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    (el instanceof HTMLElement && el.isContentEditable)
+  );
+}
+
 function createInitialHud(
   combatMode: VisualSettings['combatMode'],
   operatorId: OperatorId,
@@ -114,8 +137,14 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [volume, setVolume] = useState<number>(() => soundEngine.getVolume());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
+  const screenRef = useRef<GameScreen>(screen);
 
   useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
+
+  useEffect(() => {
+    if (IS_CRAZYGAMES_BUILD) return;
     let active = true;
     void getDesktopFullscreenState().then((initial) => {
       if (active) setIsFullscreen(initial);
@@ -131,6 +160,47 @@ export default function App() {
     return () => {
       active = false;
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    const suspendForBackground = () => {
+      soundEngine.setVisibilitySuspended(true);
+      if (screenRef.current === 'PLAYING') {
+        gameEvents.emit('cmd:pause');
+      }
+    };
+
+    const resumeIfVisible = () => {
+      if (!document.hidden) {
+        soundEngine.setVisibilitySuspended(false);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        suspendForBackground();
+      } else {
+        resumeIfVisible();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('blur', suspendForBackground);
+    window.addEventListener('focus', resumeIfVisible);
+    window.addEventListener('pointerdown', resumeIfVisible, { passive: true });
+
+    if (document.hidden) {
+      soundEngine.setVisibilitySuspended(true);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('blur', suspendForBackground);
+      window.removeEventListener('focus', resumeIfVisible);
+      window.removeEventListener('pointerdown', resumeIfVisible);
     };
   }, []);
 
@@ -425,11 +495,22 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableEventTarget(event.target)) return;
+
+      if (
+        screen === 'PLAYING' &&
+        (SCROLL_BLOCKED_PLAY_KEYS.has(event.code) || SCROLL_BLOCKED_PLAY_KEYS.has(event.key))
+      ) {
+        event.preventDefault();
+      }
+
       if (event.repeat) return;
 
       if (event.key === 'F11') {
-        event.preventDefault();
-        handleToggleFullscreen();
+        if (!IS_CRAZYGAMES_BUILD) {
+          event.preventDefault();
+          handleToggleFullscreen();
+        }
         return;
       }
 

@@ -660,6 +660,9 @@ export class GameScene extends Phaser.Scene {
   private setupKeyboardInput(): void {
     if (!this.input.keyboard) return;
     this.cursors = this.input.keyboard.createCursorKeys();
+    // Avoid swallowing Arrow/Space keys when DOM text inputs (e.g. callsign) are focused;
+    // window-level key handling prevents page scrolling during active play.
+    this.input.keyboard.clearCaptures();
     this.wasd = {
       up: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W, false),
       down: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.S, false),
@@ -946,8 +949,8 @@ export class GameScene extends Phaser.Scene {
     this.lastBossWaveSpawned = 0;
     this.lastAnnouncedWave = mode === 'campaign' ? stageDef.waveStart : 1;
     this.simTimeMs = 0;
-    this.spawnTimerMs = 550;
-    this.eliteSpawnTimerMs = 42000;
+    this.spawnTimerMs = 1500;
+    this.eliteSpawnTimerMs = 50000;
     this.fireCooldownMs = 0;
     this.abilityCooldownMs = 0;
     this.abilityActiveMs = 0;
@@ -1004,7 +1007,7 @@ export class GameScene extends Phaser.Scene {
     // Initial perimeter enemies match stage allowed archetypes
     const starterKind: EnemyKind =
       mode === 'campaign' ? stageDef.allowedEnemies[0] ?? 'stalker' : 'stalker';
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 2; i += 1) {
       this.spawnEnemy(starterKind, false);
     }
 
@@ -1087,6 +1090,10 @@ export class GameScene extends Phaser.Scene {
     this.level += 1;
     this.xpToNext = getXpRequiredForLevel(this.level);
 
+    // Reactor level-up stabilization restores a modest 8% hull boost
+    const stabilizeHeal = Math.round(this.stats.maxHp * 0.08);
+    this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + stabilizeHeal);
+
     this.processAchievementResult(recordLiveAchievementProgress({ level: this.level }));
 
     soundEngine.playLevelUp();
@@ -1100,7 +1107,8 @@ export class GameScene extends Phaser.Scene {
     this.manualAimReticle.setVisible(false);
     soundEngine.setAmbientActive(false);
 
-    const choices = rollUpgradeChoices(this.acquiredUpgrades, 3);
+    const hpRatio = this.stats.maxHp > 0 ? this.stats.hp / this.stats.maxHp : 1;
+    const choices = rollUpgradeChoices(this.acquiredUpgrades, 3, hpRatio, this.level);
     this.emitHudSnapshot(true);
     gameEvents.emit('game:level-up', {
       level: this.level,
@@ -1404,12 +1412,12 @@ export class GameScene extends Phaser.Scene {
     this.abilityActiveMs = op.abilityDurationMs;
 
     if (this.operatorId === 'vanguard') {
-      this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + 10);
+      this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + 16);
       soundEngine.playAbility('shield');
       this.spawnRingPulse(this.player.x, this.player.y, PALETTE.cyanMain, 18, 95, 320);
       this.glowEmitter.setParticleTint(PALETTE.cyanCore);
       this.glowEmitter.explode(8, this.player.x, this.player.y);
-      this.emitAnnouncement('ENERGY SHIELD ACTIVE', 'Contact damage absorbed · +10 Hull', 'teal');
+      this.emitAnnouncement('ENERGY SHIELD ACTIVE', 'Contact damage absorbed · +16 Hull', 'teal');
     } else if (this.operatorId === 'striker') {
       let mx = 0;
       let my = 0;
@@ -1663,7 +1671,7 @@ export class GameScene extends Phaser.Scene {
       const stageDef = STAGE_BY_ID[this.currentStageId];
       return this.stageWavePhase === 1 ? stageDef.waveStart : stageDef.waveEnd;
     }
-    return Math.floor(this.elapsedMs / 30000) + 1;
+    return Math.floor(this.elapsedMs / 45000) + 1;
   }
 
   private emitAnnouncement(
@@ -1744,18 +1752,18 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    // Endless Survival Mode wave logic (preserved faithfully)
+    // Endless Survival Mode wave logic (progressive early onboarding -> intense mid/late waves)
     const wave = this.getCurrentWave();
     if (wave > this.lastAnnouncedWave) {
       this.lastAnnouncedWave = wave;
       this.processAchievementResult(recordLiveAchievementProgress({ wave }));
-      const isMilestone = wave >= 2;
-      soundEngine.playWaveAlert(isMilestone);
+      const isEliteMilestone = wave >= 4;
+      soundEngine.playWaveAlert(wave >= 2);
 
       if (wave >= 3 && wave % 3 === 0 && this.lastBossWaveSpawned !== wave && (!this.activeBoss || !this.activeBoss.active)) {
         this.lastBossWaveSpawned = wave;
         this.spawnWardenBoss(wave, false);
-      } else if (isMilestone) {
+      } else if (isEliteMilestone) {
         const eliteKind: EnemyKind =
           wave >= 4 ? (wave % 2 === 0 ? 'brute' : 'rusher') : wave === 3 ? 'rusher' : 'stalker';
         this.spawnEnemy(eliteKind, true);
@@ -1773,7 +1781,7 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    if (this.elapsedMs >= 45000) {
+    if (this.elapsedMs >= 180000) {
       this.eliteSpawnTimerMs -= delta;
       if (this.eliteSpawnTimerMs <= 0) {
         const elapsedSec = this.elapsedMs / 1000;
@@ -1785,7 +1793,7 @@ export class GameScene extends Phaser.Scene {
           `High-threat ${eliteKind.toUpperCase()} inbound`,
           'crimson',
         );
-        this.eliteSpawnTimerMs = Math.max(22000, 38000 - wave * 2400);
+        this.eliteSpawnTimerMs = Math.max(26000, 44000 - wave * 1800);
       }
     }
 
@@ -1802,33 +1810,42 @@ export class GameScene extends Phaser.Scene {
 
     const elapsedSec = this.elapsedMs / 1000;
     const wave = this.getCurrentWave();
+    const bossActiveInEndless =
+      this.gameMode === 'endless' && Boolean(this.activeBoss && this.activeBoss.active);
     const maxEnemies =
       this.gameMode === 'campaign'
-        ? Math.min(48, Math.round(14 + this.currentStageId * 5 + this.stageWavePhase * 4))
-        : Math.min(75, Math.round(14 + elapsedSec * 0.45 + (wave - 1) * 2.5));
+        ? Math.min(48, Math.round(7 + this.currentStageId * 4 + this.stageWavePhase * 3 + (this.currentStageId >= 2 ? 2 : 0)))
+        : bossActiveInEndless
+          ? 9
+          : Math.min(72, Math.round(6 + elapsedSec * 0.15 + (wave - 1) * 1.9));
     const activeCount = this.enemies.countActive(true);
 
     if (activeCount < maxEnemies) {
       const packSize =
         this.gameMode === 'campaign'
-          ? this.currentStageId >= 3 || this.stageWavePhase === 2
+          ? this.currentStageId >= 3 || (this.currentStageId >= 2 && this.stageWavePhase === 2)
             ? 2
             : 1
-          : elapsedSec > 105
-            ? 3
-            : elapsedSec > 40
-              ? 2
-              : 1;
+          : bossActiveInEndless
+            ? 1
+            : elapsedSec > 260
+              ? 3
+              : elapsedSec > 135
+                ? 2
+                : 1;
       const toSpawn = Math.min(packSize, maxEnemies - activeCount);
       for (let i = 0; i < toSpawn; i += 1) {
         this.spawnEnemy(this.pickEnemyKind(elapsedSec), false);
       }
     }
 
-    const baseInterval =
+    let baseInterval =
       this.gameMode === 'campaign'
-        ? Math.max(480, 1280 - this.currentStageId * 140 - this.stageWavePhase * 120)
-        : Math.max(320, 1350 - elapsedSec * 7.5 - (wave - 1) * 45);
+        ? Math.max(500, 1520 - this.currentStageId * 135 - this.stageWavePhase * 115)
+        : Math.max(320, 1950 - elapsedSec * 4.8 - (wave - 1) * 38);
+    if (bossActiveInEndless) {
+      baseInterval *= 1.8;
+    }
     this.spawnTimerMs = baseInterval * (0.85 + Math.random() * 0.3);
   }
 
@@ -1836,12 +1853,12 @@ export class GameScene extends Phaser.Scene {
     if (this.gameMode === 'campaign') {
       const stageDef = STAGE_BY_ID[this.currentStageId];
       const allowed = stageDef.allowedEnemies;
-      // In Wave 1 of Stage 1, bias toward Stalkers initially before bringing more Rushers in Wave 2
+      // Stage 1 Wave 1 introduces Stalkers alone before mixing Rushers in Wave 2
       const candidates = allowed.map((kind) => ({
         kind,
         weight:
           this.currentStageId === 1 && this.stageWavePhase === 1 && kind === 'rusher'
-            ? 15
+            ? 0
             : stageDef.spawnWeights[kind] ?? 20,
       }));
       const total = candidates.reduce((s, c) => s + c.weight, 0);
@@ -1906,9 +1923,17 @@ export class GameScene extends Phaser.Scene {
 
     const elapsedSec = this.elapsedMs / 1000;
     const wave = this.getCurrentWave();
-    const eliteMult = isElite ? (this.gameMode === 'campaign' ? 1.95 : 2.5) : 1;
-    const hpScale = (1 + elapsedSec * 0.009 + (wave - 1) * 0.065) * eliteMult;
-    const speedScale = (1 + Math.min(0.42, elapsedSec * 0.0017 + (wave - 1) * 0.022)) * (isElite ? 1.12 : 1);
+    const earlySec = Math.min(180, elapsedSec);
+    const midSec = Math.max(0, Math.min(90, elapsedSec - 180));
+    const lateSec = Math.max(0, elapsedSec - 270);
+    const eliteMult = isElite ? (this.gameMode === 'campaign' ? 1.65 : 1.95) : 1;
+    const hpScale =
+      (1 + earlySec * 0.0032 + midSec * 0.0075 + lateSec * 0.013 + (wave - 1) * 0.048) *
+      eliteMult;
+    const speedScale =
+      (1 + Math.min(0.46, earlySec * 0.0009 + (midSec + lateSec) * 0.002 + (wave - 1) * 0.015)) *
+      (isElite ? 1.1 : 1);
+    const lateDamageScale = this.gameMode === 'endless' ? 1 + Math.max(0, wave - 6) * 0.14 : 1;
 
     const enemy = this.enemies.create(x, y, cfg.textureKey) as EnemyEntity;
     enemy.setDepth(isElite ? 14 : 12);
@@ -1929,7 +1954,7 @@ export class GameScene extends Phaser.Scene {
     enemy.maxHp = Math.round(cfg.baseHp * hpScale);
     enemy.hp = enemy.maxHp;
     enemy.moveSpeed = cfg.baseSpeed * speedScale;
-    enemy.contactDamage = Math.round(cfg.contactDamage * (isElite ? 1.35 : 1));
+    enemy.contactDamage = Math.round(cfg.contactDamage * (isElite ? 1.25 : 1) * lateDamageScale);
     enemy.xpValue = Math.round(cfg.xpValue * (isElite ? 3 : 1));
     enemy.largeOrb = isElite || cfg.largeOrb;
     enemy.hitFlashUntil = 0;
@@ -1989,10 +2014,10 @@ export class GameScene extends Phaser.Scene {
     boss.isElite = false;
     boss.isBoss = true;
     boss.isStageTarget = isStageTarget;
-    boss.maxHp = isStageTarget ? 1250 : 1350 + scaleTier * 550;
+    boss.maxHp = isStageTarget ? 1150 : 780 + scaleTier * 480;
     boss.hp = boss.maxHp;
-    boss.moveSpeed = 74 + scaleTier * 6;
-    boss.contactDamage = 18 + scaleTier * 2;
+    boss.moveSpeed = 70 + scaleTier * 5;
+    boss.contactDamage = 14 + scaleTier * 2;
     boss.xpValue = 180 + scaleTier * 60;
     boss.largeOrb = true;
     boss.hitFlashUntil = 0;
@@ -2002,9 +2027,9 @@ export class GameScene extends Phaser.Scene {
     boss.hitScaleBoost = 0;
     boss.attackState = 'chase';
     boss.attackTimerMs = 0;
-    boss.attackCooldownMs = 2100;
+    boss.attackCooldownMs = 2400;
     boss.telegraphAngle = 0;
-    boss.telegraphRadius = 185;
+    boss.telegraphRadius = 175;
     boss.bossPhase = 1;
     boss.bossAttackType = 'volley';
     boss.setScale(0.45);
@@ -2131,13 +2156,13 @@ export class GameScene extends Phaser.Scene {
               this.spawnRingPulse(enemy.x, enemy.y, PALETTE.redMain, 24, enemy.telegraphRadius, 320);
               this.applyControlledShake(150, 0.006);
               if (dist <= enemy.telegraphRadius) {
-                this.applyDirectDamage(18, enemy.x, enemy.y, 440);
+                this.applyDirectDamage(14, enemy.x, enemy.y, 400);
               }
             } else {
               this.fireBossVolley(enemy);
             }
             enemy.attackState = 'chase';
-            enemy.attackCooldownMs = enemy.bossPhase === 2 ? 2250 : 3200;
+            enemy.attackCooldownMs = enemy.bossPhase === 2 ? 2500 : 3400;
           }
         }
       } else if (enemy.enemyKind === 'rusher') {
@@ -2164,7 +2189,7 @@ export class GameScene extends Phaser.Scene {
             this.spawnRingPulse(enemy.x, enemy.y, PALETTE.amberMain, 8, 36, 180);
           }
         } else if (enemy.attackState === 'active') {
-          speedMult = 2.15;
+          speedMult = 1.85;
           moveAngle = enemy.telegraphAngle;
           enemy.attackTimerMs -= delta;
           if (enemy.attackTimerMs <= 0) {
@@ -2188,7 +2213,7 @@ export class GameScene extends Phaser.Scene {
             this.spawnRingPulse(enemy.x, enemy.y, PALETTE.redMain, 18, blastR, 280);
             this.applyControlledShake(120, 0.005);
             if (dist <= blastR) {
-              this.applyDirectDamage(enemy.isElite ? 18 : 14, enemy.x, enemy.y, 380);
+              this.applyDirectDamage(enemy.isElite ? 14 : 11, enemy.x, enemy.y, 380);
             }
             enemy.attackState = 'chase';
             enemy.attackCooldownMs = 4200;
@@ -2264,9 +2289,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private fireBossVolley(boss: EnemyEntity): void {
-    const count = boss.bossPhase === 2 ? 9 : 7;
-    const spreadRad = boss.bossPhase === 2 ? Math.PI * 0.72 : Math.PI * 0.56;
-    const boltSpeed = boss.bossPhase === 2 ? 268 : 236;
+    const count = boss.bossPhase === 2 ? 7 : 5;
+    const spreadRad = boss.bossPhase === 2 ? Math.PI * 0.66 : Math.PI * 0.5;
+    const boltSpeed = boss.bossPhase === 2 ? 238 : 210;
     const now = this.simTimeMs;
 
     for (let i = 0; i < count; i += 1) {
@@ -2281,7 +2306,7 @@ export class GameScene extends Phaser.Scene {
       const body = bolt.body as Phaser.Physics.Arcade.Body;
       body.setCircle(7, bolt.width / 2 - 7, bolt.height / 2 - 7);
       bolt.setVelocity(Math.cos(angle) * boltSpeed, Math.sin(angle) * boltSpeed);
-      bolt.damage = boss.bossPhase === 2 ? 14 : 11;
+      bolt.damage = boss.bossPhase === 2 ? 11 : 9;
       bolt.bornAt = now;
       bolt.lifeMs = 3600;
     }
@@ -2323,12 +2348,17 @@ export class GameScene extends Phaser.Scene {
           : PALETTE.amberCore;
 
     // 1. Reactor Core Overcharge Pulse
-    const coreStartMs = this.gameMode === 'campaign' && this.currentStageId === 1 ? 26000 : 14000;
+    const coreStartMs =
+      this.gameMode === 'campaign'
+        ? this.currentStageId === 1
+          ? 38000
+          : 18000
+        : 48000;
     if (activeClockMs >= coreStartMs) {
       this.reactorHazardTimerMs -= delta;
       if (this.reactorHazardState === 'idle' && this.reactorHazardTimerMs <= 0) {
         this.reactorHazardState = 'charging';
-        this.reactorHazardTimerMs = isContainmentOrVault ? 1750 : 2000;
+        this.reactorHazardTimerMs = isContainmentOrVault ? 1850 : 2100;
         this.reactorHazardDamaged = false;
         soundEngine.playHazardWarning('reactor');
       } else if (this.reactorHazardState === 'charging' && this.reactorHazardTimerMs <= 0) {
@@ -2343,20 +2373,25 @@ export class GameScene extends Phaser.Scene {
           this.reactorHazardDamaged = true;
           const pDist = Phaser.Math.Distance.Between(this.player.x, this.player.y, cx, cy);
           if (pDist <= reactorRadius) {
-            this.applyDirectDamage(14, cx, cy, 420);
+            this.applyDirectDamage(9, cx, cy, 420);
           }
           this.applyHazardDamageToEnemies(cx, cy, reactorRadius, 38 + wave * 7, 360);
         }
       } else if (this.reactorHazardState === 'discharging' && this.reactorHazardTimerMs <= 0) {
         this.reactorHazardState = 'idle';
         this.reactorHazardTimerMs = isContainmentOrVault
-          ? Math.max(10500, 16000 - wave * 800)
-          : Math.max(13500, 21000 - wave * 1100);
+          ? Math.max(11500, 17000 - wave * 800)
+          : Math.max(14500, 22000 - wave * 1100);
       }
     }
 
     // 2. Electrical / Cryo Floor Discharge Pylons
-    const pylonStartMs = this.gameMode === 'campaign' && this.currentStageId >= 2 ? 6000 : 10000;
+    const pylonStartMs =
+      this.gameMode === 'campaign'
+        ? this.currentStageId >= 2
+          ? 10000
+          : 22000
+        : 38000;
     if (activeClockMs >= pylonStartMs && this.floorPylons.length > 0) {
       this.pylonCycleTimerMs -= delta;
       if (this.pylonCycleTimerMs <= 0) {
@@ -2395,7 +2430,7 @@ export class GameScene extends Phaser.Scene {
             pylon.damagedThisPulse = true;
             const pDist = Phaser.Math.Distance.Between(this.player.x, this.player.y, pylon.x, pylon.y);
             if (pDist <= pylon.radius) {
-              this.applyDirectDamage(12, pylon.x, pylon.y, 320);
+              this.applyDirectDamage(8, pylon.x, pylon.y, 320);
             }
             this.applyHazardDamageToEnemies(pylon.x, pylon.y, pylon.radius, 34 + wave * 6, 260);
           }
@@ -2936,10 +2971,22 @@ export class GameScene extends Phaser.Scene {
 
     if (this.simTimeMs < this.invulnerableUntilMs) return;
 
-    // Push offending enemy away cleanly
+    // Push offending enemy back and apply localized perimeter impact repulsion to prevent cluster chain-hits
     const angle = Phaser.Math.Angle.Between(this.player.x, this.player.y, enemy.x, enemy.y);
     enemy.knockbackVx = Math.cos(angle) * PLAYER_PHYSICS.knockbackSpeed;
     enemy.knockbackVy = Math.sin(angle) * PLAYER_PHYSICS.knockbackSpeed;
+
+    const enemyList = this.enemies.getChildren() as EnemyEntity[];
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const other = enemyList[i];
+      if (!other.active || other === enemy || other.isBoss) continue;
+      const dist = Phaser.Math.Distance.Between(this.player.x, this.player.y, other.x, other.y);
+      if (dist <= 95) {
+        const pushAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, other.x, other.y);
+        other.knockbackVx = Math.cos(pushAngle) * 240;
+        other.knockbackVy = Math.sin(pushAngle) * 240;
+      }
+    }
 
     this.applyDirectDamage(enemy.contactDamage, enemy.x, enemy.y);
   }

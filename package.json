@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
+    "build:crazygames": "vite build --config vite.crazygames.config.ts --mode crazygames",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js src-tauri/target",
     "lint": "tsc --noEmit",
@@ -29,6 +30,9 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "@fontsource/dm-sans": "^6.0.0",
+    "@fontsource/jetbrains-mono": "^6.0.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",

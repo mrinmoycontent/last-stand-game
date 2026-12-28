@@ -1,6 +1,7 @@
-import { Award, CheckCircle2, Home, Infinity as InfinityIcon, RotateCcw, Trophy } from 'lucide-react';
+import { Award, CheckCircle2, Home, Infinity as InfinityIcon, Radio, RotateCcw, Trophy } from 'lucide-react';
 import { motion } from 'motion/react';
 import { OPERATOR_BY_ID } from '../game/config/operators';
+import { STAGE_BY_ID } from '../game/config/stages';
 import type { RunSummary } from '../game/types';
 import { formatDuration } from '../game/utils/format';
 
@@ -18,6 +19,8 @@ export function CampaignVictoryModal({
   onMainMenu,
 }: CampaignVictoryModalProps) {
   const op = OPERATOR_BY_ID[summary.operatorId];
+  const finalStageDef = STAGE_BY_ID[4];
+  const finalTransmission = finalStageDef.nextTransmission;
 
   return (
     <motion.div
@@ -118,6 +121,25 @@ export function CampaignVictoryModal({
             </span>
           </div>
         )}
+
+        {/* Final Story Transmission */}
+        <div className="mt-4 rounded border border-[#72B9B8]/45 bg-[#0B0F14] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.18em] text-[#72B9B8] uppercase">
+              <Radio className="h-3.5 w-3.5" />
+              <span>Final Story Transmission // {finalTransmission.channel}</span>
+            </div>
+            <span className="font-mono text-[10px] text-[#A6A094] uppercase">
+              FROM: {finalTransmission.sender}
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-xs font-semibold text-[#EDE8DC]">
+            RE: {finalTransmission.subject}
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-[#EDE8DC]/85 italic">
+            “{finalTransmission.message}”
+          </p>
+        </div>
 
         {/* Controls */}
         <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">

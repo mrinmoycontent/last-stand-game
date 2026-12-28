@@ -48,7 +48,7 @@ export function StageBriefingModal({
             className="font-mono text-[10px] font-bold tracking-[0.2em] uppercase"
             style={{ color: stage.accentHex }}
           >
-            {stage.code} MISSION BRIEFING // WAVES {stage.waveStart}–{stage.waveEnd}
+            {stage.code} // {stage.missionTitle} // WAVES {stage.waveStart}–{stage.waveEnd}
           </div>
           <span className="rounded border border-[#2B323F] bg-[#0D1015] px-2 py-0.5 font-mono text-[10px] text-[#EDE8DC] uppercase">
             {stage.subtitle}
@@ -62,7 +62,11 @@ export function StageBriefingModal({
           {stage.name}
         </h2>
 
-        <p className="mt-3 text-sm leading-relaxed text-[#EDE8DC]/85">{stage.briefing}</p>
+        <p className="mt-2.5 border-l-2 border-[#2B323F] pl-3 text-xs leading-relaxed text-[#A6A094] italic">
+          {stage.storyContext}
+        </p>
+
+        <p className="mt-2.5 text-sm leading-relaxed text-[#EDE8DC]/85">{stage.briefing}</p>
 
         {/* Primary Objective */}
         <div
@@ -133,7 +137,7 @@ export function StageBriefingModal({
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded border border-[#E5AA56]/60 bg-linear-to-r from-[#D98A2B] to-[#B86E1D] px-5 font-display text-lg font-bold tracking-wider text-[#0D0F13] uppercase transition-all hover:from-[#E5AA56] hover:to-[#D98A2B] sm:flex-1"
           >
             <Play className="h-4 w-4 fill-current" />
-            <span>Deploy to {stage.name}</span>
+            <span>Deploy — {stage.code}</span>
           </button>
         </div>
       </motion.div>

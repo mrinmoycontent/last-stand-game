@@ -254,26 +254,28 @@ export function SettingsPanel({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleFullscreen}
-          className="flex w-full items-center justify-between gap-3 rounded border border-[#2B323F]/70 bg-[#0D1015] px-3 py-2 text-left transition-colors hover:border-[#EDE8DC]/25"
-        >
-          <div className="flex items-center gap-2.5">
-            {isFullscreen ? (
-              <Minimize2 className="h-4 w-4 text-[#E5AA56]" />
-            ) : (
-              <Maximize2 className="h-4 w-4 text-[#72B9B8]" />
-            )}
-            <div>
-              <div className="text-xs font-medium text-[#EDE8DC]">Display Mode</div>
-              <div className="text-[11px] text-[#A6A094]">Toggle borderless fullscreen view</div>
+        {import.meta.env.VITE_CRAZYGAMES !== 'true' && (
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className="flex w-full items-center justify-between gap-3 rounded border border-[#2B323F]/70 bg-[#0D1015] px-3 py-2 text-left transition-colors hover:border-[#EDE8DC]/25"
+          >
+            <div className="flex items-center gap-2.5">
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4 text-[#E5AA56]" />
+              ) : (
+                <Maximize2 className="h-4 w-4 text-[#72B9B8]" />
+              )}
+              <div>
+                <div className="text-xs font-medium text-[#EDE8DC]">Display Mode</div>
+                <div className="text-[11px] text-[#A6A094]">Toggle borderless fullscreen view</div>
+              </div>
             </div>
-          </div>
-          <span className="rounded border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#EDE8DC]">
-            {isFullscreen ? 'EXIT FULL' : 'FULLSCREEN'}
-          </span>
-        </button>
+            <span className="rounded border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#EDE8DC]">
+              {isFullscreen ? 'EXIT FULL' : 'FULLSCREEN'}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Camera Shake & Touch Controls */}

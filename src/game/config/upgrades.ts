@@ -68,8 +68,8 @@ export const UPGRADE_POOL: UpgradeDefinition[] = [
     id: 'hull_plating',
     name: 'Hull Plating',
     category: 'Defense',
-    description: 'Reinforces maximum hull integrity and immediately restores health.',
-    statSummary: '+25 Max HP · Heal 25 HP',
+    description: 'Reinforces maximum hull integrity and immediately restores substantial health.',
+    statSummary: '+30 Max HP · Heal 40 HP',
     maxLevel: 5,
     accent: 'red',
   },
@@ -78,7 +78,7 @@ export const UPGRADE_POOL: UpgradeDefinition[] = [
     name: 'Nano Repair',
     category: 'Defense',
     description: 'Repairs active hull damage and installs continuous passive recovery.',
-    statSummary: 'Heal 40 HP · +1.5 HP/s',
+    statSummary: 'Heal 45 HP · +1.8 HP/s',
     maxLevel: 4,
     accent: 'red',
   },
@@ -95,6 +95,8 @@ export const UPGRADE_BY_ID: Record<UpgradeId, UpgradeDefinition> = UPGRADE_POOL.
 export function rollUpgradeChoices(
   acquired: Partial<Record<UpgradeId, number>>,
   count = 3,
+  hpRatio = 1,
+  level = 2,
 ): UpgradeChoice[] {
   const available = UPGRADE_POOL.filter((upgrade) => {
     const current = acquired[upgrade.id] ?? 0;
@@ -110,7 +112,18 @@ export function rollUpgradeChoices(
     [sourcePool[i], sourcePool[j]] = [sourcePool[j], sourcePool[i]];
   }
 
-  return sourcePool.slice(0, count).map((upgrade) => {
+  const picked = sourcePool.slice(0, count);
+
+  // Guarantee at least one Defense sustain choice on key early levels or when hull drops below 80%
+  const wantsDefenseOption = hpRatio < 0.8 || level === 2 || level === 4;
+  if (wantsDefenseOption && !picked.some((u) => u.category === 'Defense')) {
+    const defenseCandidate = sourcePool.slice(count).find((u) => u.category === 'Defense');
+    if (defenseCandidate) {
+      picked[picked.length - 1] = defenseCandidate;
+    }
+  }
+
+  return picked.map((upgrade) => {
     const currentLevel = acquired[upgrade.id] ?? 0;
     return {
       ...upgrade,
@@ -147,12 +160,12 @@ export function applyUpgradeToStats(stats: PlayerStats, upgradeId: UpgradeId): P
       next.magnetRadius = Math.round(next.magnetRadius * 1.35);
       break;
     case 'hull_plating':
-      next.maxHp += 25;
-      next.hp = Math.min(next.maxHp, next.hp + 25);
+      next.maxHp += 30;
+      next.hp = Math.min(next.maxHp, next.hp + 40);
       break;
     case 'nano_repair':
-      next.hpRegenPerSec = Number((next.hpRegenPerSec + 1.5).toFixed(1));
-      next.hp = Math.min(next.maxHp, next.hp + 40);
+      next.hpRegenPerSec = Number((next.hpRegenPerSec + 1.8).toFixed(1));
+      next.hp = Math.min(next.maxHp, next.hp + 45);
       break;
   }
 

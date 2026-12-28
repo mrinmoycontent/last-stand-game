@@ -169,6 +169,7 @@ export function CampaignSelectModal({
                         <h3 className="mt-0.5 font-display text-xl font-bold tracking-wide text-[#EDE8DC] uppercase">
                           {stage.name}
                         </h3>
+                        <div className="font-mono text-[10px] text-[#A6A094]">{stage.missionTitle}</div>
                       </div>
                     </div>
 

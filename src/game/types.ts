@@ -167,9 +167,17 @@ export interface HudSnapshot {
   stageObjective: StageObjectiveHud | null;
 }
 
+export interface StoryTransmission {
+  channel: string;
+  sender: string;
+  subject: string;
+  message: string;
+}
+
 export interface CampaignStageDefinition {
   id: StageId;
   code: string;
+  missionTitle: string;
   name: string;
   subtitle: string;
   environment: EnvironmentTheme;
@@ -178,7 +186,10 @@ export interface CampaignStageDefinition {
   waveStart: number;
   waveEnd: number;
   waveDurationMs: number;
+  storyContext: string;
   briefing: string;
+  completionSummary: string;
+  nextTransmission: StoryTransmission;
   objectiveTitle: string;
   objectiveDescription: string;
   allowedEnemies: EnemyKind[];
