@@ -1,6 +1,6 @@
 [package]
 name = "last-stand"
-version = "1.6.0"
+version = "1.7.0"
 description = "Last Stand — Industrial Reactor Noir desktop survival game"
 authors = ["mrinmoycontent"]
 edition = "2021"
